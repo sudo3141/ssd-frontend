@@ -1,15 +1,34 @@
-.env
-.vscode
-.tenstack
-.cursorrules
+# Dependencies and build output
 node_modules
 dist
+dist-ssr
 coverage
-*.log
 *.tsbuildinfo
-.DS_Store
+*.log
+
+# TanStack Start / Vite / Nitro
+.nitro
+.tanstack
+.wrangler
+.output
+.vinxi
+__unconfig*
+
+# Local environment
+.env
+.env.production
+*.local
+
+# Leftover from the previous Angular app
+.angular
+
+# Editors and AI tooling
 .idea
+.vscode
 .trae
 .opencode
 .agents
-.env.production
+.cursorrules
+.DS_Store
+
+todos.json
