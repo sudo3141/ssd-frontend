@@ -7,6 +7,7 @@
   },
   "scripts": {
     "dev": "vite dev --port 3000",
+    "dev:live": "CODEROOM_BACKEND_URL=https://coderoom.tomici.ro vite dev --port 3000",
     "build": "vite build",
     "preview": "vite preview",
     "test": "vitest run",

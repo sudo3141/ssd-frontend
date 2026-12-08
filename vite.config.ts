@@ -27,7 +27,9 @@ const config = defineConfig({
     !isVitest && devtools(),
     tsconfigPaths({ projects: ['./tsconfig.json'] }),
     tailwindcss(),
-    !isVitest && tanstackStart(),
+    // SPA mode: the build is static files (served by Nginx), no Node SSR server.
+    // Auth lives in the browser (in-memory token + refresh cookie), so SSR adds nothing.
+    !isVitest && tanstackStart({ spa: { enabled: true } }),
     viteReact(),
   ],
 })
