@@ -1,0 +1,20 @@
+# CodeRoom – Frontend (Angular served by Nginx)
+#
+# Server location: /opt/docker/coderoom/ssd-frontend/docker-compose.yml (copied here by CI)
+# Needs (once per machine):  docker network create coderoom-web
+#
+# No ports are published. The edge Nginx (/opt/docker/nginx-proxy) is also on coderoom-web and
+# sends https://coderoom.tomici.ro/ here, and /api/ + /hubs/ to coderoom-backend:8080.
+
+name: coderoom-frontend
+
+services:
+  frontend:
+    image: ghcr.io/sudo3141/ssd-frontend:${FRONTEND_TAG:-latest}
+    container_name: coderoom-frontend
+    restart: unless-stopped
+    networks: [coderoom-web]
+
+networks:
+  coderoom-web:
+    external: true

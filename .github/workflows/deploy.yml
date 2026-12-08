@@ -2,65 +2,113 @@ name: Build and Deploy Frontend
 
 on:
   push:
-    branches:
-      - main
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 env:
-  REGISTRY: ghcr.io
-  # Converts repository name to lowercase automatically
-  IMAGE_NAME: ${{ github.repository }}
+  IMAGE: ghcr.io/${{ github.repository }}
+  DEPLOY_DIR: /opt/docker/coderoom/ssd-frontend
 
 jobs:
-  build-and-push:
+  # Runs on every push and PR: the app must build.
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: yarn
+      - run: yarn install --frozen-lockfile
+      - run: yarn build --configuration=production
+
+  # Only on main: build the Docker image and push it to GitHub Container Registry.
+  image:
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Log in to the GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
         with:
-          registry: ${{ env.REGISTRY }}
+          registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v5
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,format=long,prefix=
+            type=raw,value=latest
+      - uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          tags: |
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
-            ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
 
+  # Copy the compose file to the server and run the image tagged with this commit.
   deploy:
-    needs: build-and-push
+    needs: image
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
     steps:
-      - name: SSH into server and deploy
-        uses: appleboy/ssh-action@v1.0.3
-        env:
-          # Expose the actor and automatic token to the SSH action
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_ACTOR: ${{ github.actor }}
+      - uses: actions/checkout@v4
+
+      - name: Copy compose file to the server
+        uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SERVER_HOST }}
           username: ${{ secrets.SERVER_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
-          # Pass the variables into the SSH session
-          envs: GITHUB_SHA, GITHUB_TOKEN, GITHUB_ACTOR
+          source: docker-compose.yml
+          target: ${{ env.DEPLOY_DIR }}
+
+      - name: Pull and restart the frontend
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          DEPLOY_DIR: ${{ env.DEPLOY_DIR }}
+          FRONTEND_TAG: ${{ github.sha }}
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          host: ${{ secrets.SERVER_HOST }}
+          username: ${{ secrets.SERVER_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: DEPLOY_DIR,FRONTEND_TAG,GHCR_USER,GHCR_TOKEN
           script: |
-            # 1. Authenticate Docker with GHCR using the temporary pipeline token
-            echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+            set -e
+            cd "$DEPLOY_DIR"
 
-            # 2. Navigate and Deploy
-            cd /opt/docker/ssd-project/ssd-frontend
-            export DEPLOY_TAG=$GITHUB_SHA
+            docker network inspect coderoom-web >/dev/null 2>&1 || docker network create coderoom-web
 
-            # This pull will now succeed because the server is authenticated
-            docker pull ghcr.io/${{ github.repository }}:$DEPLOY_TAG
-            docker compose up -d
-            docker image prune -af --filter "until=24h"
+            # The job's short-lived token is enough to pull this repo's private image
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
+            FRONTEND_TAG="$FRONTEND_TAG" docker compose pull
+            docker logout ghcr.io
+
+            FRONTEND_TAG="$FRONTEND_TAG" docker compose up -d
+            docker image prune -f
+
+            for i in $(seq 1 15); do
+              if docker run --rm --network coderoom-web curlimages/curl -sf -o /dev/null http://coderoom-frontend:80/; then
+                echo "Frontend is up"; exit 0
+              fi
+              sleep 2
+            done
+            echo "Frontend did not respond" >&2
+            docker compose logs --tail 50 frontend
+            exit 1
