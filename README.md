@@ -1,173 +1,139 @@
-# TanStack Start + Auth0
+# CodeRoom – Frontend
 
-This project keeps authentication inside a single TanStack Start app using React and the official Auth0 React SDK. A Phase 0 backend now exists for project/file APIs and real-time scaffolding, while auth enforcement remains client-side for now.
+The web client for **CodeRoom**, a collaborative coding workspace: projects, a Monaco-based editor with real-time collaboration, a terminal and an AI assistant.
 
-## Commands
+Live at **https://coderoom.tomici.ro** (the API is served from the same origin under `/api`).
+
+## Stack
+
+- **React 19** + **TanStack Start** (built in SPA mode) with file-based routing (**TanStack Router**)
+- **TanStack Query** for server state
+- **Tailwind CSS 4** with theme tokens in `src/styles.css`
+- **Monaco** editor, **Yjs** / `y-monaco` for collaborative editing
+- **Vitest** + Testing Library for tests
+- Backend: ASP.NET Core API ([`ssd-backend`](https://github.com/sudo3141/ssd-backend)) with its own ASP.NET Identity + JWT auth
+
+## Getting started
+
+Requirements: Node.js 22+ and npm.
 
 ```bash
 npm install
-npm run dev
+npm run dev        # http://localhost:3000, API proxied to a local backend on :5112
 ```
 
-Build for production:
+The dev server proxies `/api` and `/hubs` to the backend, so the app always talks to the API on its own origin (exactly like production). Pick the backend with:
 
-```bash
-npm run build
+| Command | Backend used |
+| --- | --- |
+| `npm run dev` | local backend at `http://localhost:5112` (run `ssd-backend`) |
+| `npm run dev:live` | the live backend at `https://coderoom.tomici.ro` |
+| `CODEROOM_BACKEND_URL=<url> npm run dev` | any other backend |
+
+> `dev:live` talks to the **production database**: accounts you register there are real.
+> Use Chrome or Firefox for it; Safari drops the `Secure` refresh cookie on `http://localhost`.
+
+No `.env` file is required. `VITE_API_BASE_URL` (see `.env.example`) only exists for the rare case of calling an API on another origin, which also needs CORS on the backend.
+
+## Scripts
+
+| Script | What it does |
+| --- | --- |
+| `npm run dev` / `npm run dev:live` | Start the dev server on port 3000 |
+| `npm run build` | Production build (static files in `dist/client`) |
+| `npm run preview` | Preview the production build |
+| `npm test` | Run the test suite once |
+| `npm run lint` / `npm run format` | ESLint / Prettier check |
+| `npm run check` | Auto-fix formatting and lint issues |
+
+## Authentication
+
+Authentication is handled by the CodeRoom backend (ASP.NET Identity + JWT), no third-party provider.
+
+- **Access token** – short-lived (15 min) JWT, kept **in memory only** (never in `localStorage`), sent as `Authorization: Bearer`.
+- **Refresh token** – httpOnly, `SameSite=Strict` cookie `coderoom_refresh`, scoped to `/api/auth` and rotated on every refresh. JavaScript never sees it.
+- On page load the app calls `POST /api/auth/refresh` to restore the session silently.
+- `getAccessToken()` refreshes the token shortly before it expires; concurrent callers share a single refresh request, and a failed refresh is retried once to cover another tab rotating the cookie at the same time.
+
+Main pieces:
+
+| File | Role |
+| --- | --- |
+| `src/auth/AuthProvider.tsx` | Session state and the `useAuth()` hook |
+| `src/auth/ProtectedRoute.tsx` | Sends anonymous users to `/auth?redirect=…`, optional role checks |
+| `src/services/auth-api.ts` | Calls to `/api/auth/*` and `/api/users/me` |
+| `src/services/api-client.ts` | `fetch` wrapper; throws `ApiError` built from the backend's ProblemDetails |
+| `src/components/auth/AuthEntryCard.tsx` | Login / register form with per-field validation errors |
+| `src/lib/return-to.ts` | Validates post-login redirects (same-origin paths only) |
+
+Using it in a component:
+
+```tsx
+import { useAuth } from '../auth/AuthProvider'
+import { listProjects } from '../services/projects-api'
+
+function MyProjects() {
+  const { user, isAuthenticated, getAccessToken, logout } = useAuth()
+
+  const load = async () => listProjects(await getAccessToken())
+  // user: { id, email, displayName, avatarUrl, roles }
+}
 ```
 
-## Local Auth0 Configuration
+Protecting a route (optionally by role):
 
-Copy `.env.example` to `.env` and fill in your Auth0 values.
-
-```bash
-Copy-Item .env.example .env
+```tsx
+<ProtectedRoute requiredRoles={['Admin']}>
+  <AdminPanel />
+</ProtectedRoute>
 ```
 
-Environment variables:
+API errors arrive as `ApiError` with `status`, `message` (the ProblemDetails `detail`) and `fieldErrors` (validation errors keyed by camelCase field name).
 
-```bash
-VITE_API_BASE_URL=http://localhost:4000
-VITE_AUTH0_DOMAIN=your-tenant.us.auth0.com
-VITE_AUTH0_CLIENT_ID=your_auth0_client_id
-VITE_AUTH0_REDIRECT_URI=http://localhost:3000
-VITE_AUTH0_LOGOUT_RETURN_TO=http://localhost:3000
-VITE_AUTH0_ROLES_CLAIM=https://your-app.example.com/roles
-```
-
-`VITE_AUTH0_ROLES_CLAIM` is optional. Use it if your Auth0 Action writes roles into a specific custom claim name and you want the app to read that claim explicitly.
-
-## Required Auth0 Dashboard Settings
-
-- Application type: Single Page Application
-- Callback URL: `http://localhost:3000`
-- Logout URL: `http://localhost:3000`
-- Allowed Web Origins: `http://localhost:3000`
-
-If you change the local dev port, update both the Auth0 dashboard values and the `.env` values to match.
-
-## What Was Chosen And Why
-
-- This repo already used the stable TanStack Start Vite plugin structure, so the app keeps that current file-based route layout instead of introducing a different scaffold shape.
-- Auth0 React SDK v2+ uses `authorizationParams` and `logoutParams`, so this setup uses those current APIs instead of older top-level redirect options.
-- Route protection remains handled in the client with the Auth0 React SDK for the current phase.
-- Backend auth uses a boundary contract in Phase 0 (anonymous/token-present metadata only) so server-side verification can be added later with minimal changes.
-
-## Folder Structure
+## Project structure
 
 ```text
-.
-├── .env
-├── .env.example
-├── package.json
-├── README.md
-├── src
-│   ├── auth
-│   │   ├── AuthProvider.tsx
-│   │   └── ProtectedRoute.tsx
-│   ├── components
-│   │   ├── auth
-│   │   │   ├── AuthSetupNotice.tsx
-│   │   │   ├── LoginButton.tsx
-│   │   │   ├── LogoutButton.tsx
-│   │   │   └── UserInfo.tsx
-│   │   ├── Footer.tsx
-│   │   ├── Header.tsx
-│   │   └── ThemeToggle.tsx
-│   ├── integrations
-│   │   └── tanstack-query
-│   ├── lib
-│   │   ├── auth-claims.ts
-│   │   ├── auth0-config.ts
-│   │   └── utils.ts
-│   ├── routes
-│   │   ├── __root.tsx
-│   │   ├── about.tsx
-│   │   ├── dashboard.tsx
-│   │   ├── index.tsx
-│   │   └── demo
-│   │       └── tanstack-query.tsx
-│   ├── router.tsx
-│   ├── styles.css
-│   └── vite-env.d.ts
-└── vite.config.ts
+src/
+├── auth/              AuthProvider (useAuth) and ProtectedRoute
+├── components/
+│   ├── auth/          Login/register card, user menu
+│   ├── landing/       Landing page sections
+│   ├── profile/       Profile pages frame and button
+│   ├── projects/      Project dashboard
+│   ├── workspace/     Editor, file tree, terminal, sidebars, AI panels
+│   └── ui/            Shared UI pieces (landing robot)
+├── hooks/             Collaboration and run-file hooks
+├── integrations/      TanStack Query provider
+├── lib/               Helpers: API config, theme, collab client, redirects
+├── routes/            File-based routes (/, /auth, /projects, /workspace, /profile/*, ...)
+├── services/          API calls (auth, projects, AI) and the fetch client
+├── theme/             Theme provider
+└── styles.css         Tailwind entry and theme tokens
 ```
 
-## How Authentication Works
+`src/routeTree.gen.ts` is generated by TanStack Router; do not edit it by hand.
 
-- `src/auth/AuthProvider.tsx` mounts `Auth0Provider` once at the app root.
-- `src/components/auth/LoginButton.tsx` starts login and stores the current route in `appState.returnTo`.
-- `src/auth/AuthProvider.tsx` reads that stored `returnTo` value after login and sends the browser back to the intended route.
-- `src/auth/ProtectedRoute.tsx` redirects unauthenticated users to Auth0 when they try to open `/dashboard`.
-- `src/components/auth/UserInfo.tsx` reads the authenticated user from the Auth0 React SDK.
+More background: [`architecture.md`](architecture.md) and the UI/UX plan in [`design-plan.md`](design-plan.md).
 
-## Protecting Future Routes
+## Deployment
 
-Wrap the route content with `ProtectedRoute`:
+Every push to `main` runs [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml):
 
-```tsx
-import { createFileRoute } from '@tanstack/react-router'
-import ProtectedRoute from '../auth/ProtectedRoute'
+1. **build** (also on pull requests) – `npm ci`, `npm test`, `npm run build`
+2. **image** – builds the `Dockerfile` (static build served by `nginx:alpine`, see `nginx.conf`) and pushes `ghcr.io/sudo3141/ssd-frontend:<sha>` and `:latest`
+3. **deploy** – copies `docker-compose.yml` to the server and restarts the `coderoom-frontend` container with the new image
 
-export const Route = createFileRoute('/settings')({
-  component: Settings,
-})
+On the server, the shared edge Nginx terminates HTTPS for `coderoom.tomici.ro` and routes `/api/` and `/hubs/` to the backend container and everything else to this one (config in [`deploy/nginx-proxy/`](deploy/nginx-proxy/)).
 
-function Settings() {
-  return (
-    <ProtectedRoute>
-      <main>Protected content</main>
-    </ProtectedRoute>
-  )
-}
+Test the production image locally:
+
+```bash
+docker build -t coderoom-frontend .
+docker run --rm -p 8080:80 coderoom-frontend   # http://localhost:8080 (no API behind it)
 ```
 
-To require roles from Auth0 claims:
+## Current status
 
-```tsx
-import { createFileRoute } from '@tanstack/react-router'
-import ProtectedRoute from '../auth/ProtectedRoute'
+Working against the ASP.NET backend: landing page, registration and login, session restore, profile pages.
 
-export const Route = createFileRoute('/admin')({
-  component: Admin,
-})
-
-function Admin() {
-  return (
-    <ProtectedRoute requiredRoles={['admin']}>
-      <main>Admin-only content</main>
-    </ProtectedRoute>
-  )
-}
-```
-
-The guard supports:
-
-- `requiredRoles={['admin']}` to require one role
-- `requiredRoles={['admin', 'editor']} match="any"` to allow either role
-- `requiredRoles={['admin', 'billing']} match="all"` to require both roles
-
-## Accessing Authenticated User Info
-
-Use the `UserInfo` component for a ready-made UI, or read the Auth0 session directly in a component that is rendered inside `AuthProvider`:
-
-```tsx
-import { useAuth0 } from '@auth0/auth0-react'
-
-export function ProfileSummary() {
-  const { user, isAuthenticated } = useAuth0()
-
-  if (!isAuthenticated || !user) {
-    return null
-  }
-
-  return <p>{user.name}</p>
-}
-```
-
-## Troubleshooting
-
-- `Missing Auth0 environment variables`: fill in `.env` and restart `npm run dev`.
-- `Login redirects back to the wrong URL`: make sure `VITE_AUTH0_REDIRECT_URI` matches the Auth0 callback URL exactly.
-- `Logout does not return to localhost`: make sure `VITE_AUTH0_LOGOUT_RETURN_TO` is listed in Allowed Logout URLs.
-- `Origin not allowed`: add `http://localhost:3000` to Allowed Web Origins.
-- `Blank or error page after login`: confirm the Auth0 application is a Single Page Application and that the domain and client ID are correct.
+Still being ported from the earlier prototype backend: projects, files, AI endpoints and real-time collaboration (moving from Socket.IO to SignalR). These screens will show errors until the matching backend endpoints exist.
