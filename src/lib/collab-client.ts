@@ -1,22 +1,75 @@
-import { io  } from 'socket.io-client'
-import type {Socket} from 'socket.io-client';
+import * as signalR from '@microsoft/signalr'
 import * as Y from 'yjs'
+import {
+  Awareness,
+  applyAwarenessUpdate,
+  encodeAwarenessUpdate,
+  removeAwarenessStates,
+} from 'y-protocols/awareness'
 import { apiConfig } from './api-config'
+
+// Client for the backend's SignalR RoomHub (/hubs/room). The protocol is described in
+// ssd-backend/docs/realtime-protocol.md. One connection per client; it joins one room at a
+// time and opens one Y.Doc per file that is being edited.
 
 type TokenProvider = () => Promise<string | null>
 
-interface DocKey {
-  projectId: string
+// ---------------------------------------------------------------------------------------------
+// Hub payloads
+// ---------------------------------------------------------------------------------------------
+
+export type RoomRole = 'viewer' | 'editor' | 'owner'
+
+export interface Participant {
+  connectionId: string
+  userId: string
+  displayName: string
+  role: RoomRole
+  activeFileId: string | null
+}
+
+interface JoinRoomResult {
+  roomId: string
+  role: RoomRole
+  participants: Participant[]
+}
+
+interface OpenedDocument {
   fileId: string
+  generation: number
+  content: string
+  /** base64 Yjs updates, oldest first */
+  updates: string[]
+  lastSeq: number
 }
 
-interface DocSyncPayload extends DocKey {
-  update: string
+interface HubFileItem {
+  id: string
+  folderId: string | null
+  name: string
+  path: string
+  language: string
+  size: number
+  updatedAt: string
 }
 
-interface DocUpdatePayload extends DocKey {
-  update: string
+interface HubFolderItem {
+  id: string
+  parentId: string | null
+  name: string
+  path: string
 }
+
+export interface RoomSettingsPayload {
+  id: string
+  name: string
+  description: string | null
+  visibility: 'private' | 'public'
+}
+
+// ---------------------------------------------------------------------------------------------
+// UI-facing payloads
+// ---------------------------------------------------------------------------------------------
 
 export interface CollabDocTimelineEntry {
   sequence: number
@@ -31,78 +84,12 @@ export interface CollabDocRewindEdge {
   createdAt: string
 }
 
-interface DocTimelinePayload extends DocKey {
-  requestId?: string
-  headSequence: number
-  entries: CollabDocTimelineEntry[]
-  rewindEdges: CollabDocRewindEdge[]
-}
-
 export interface CollabDocTimelineResponse {
   projectId: string
   fileId: string
   headSequence: number
   entries: CollabDocTimelineEntry[]
   rewindEdges: CollabDocRewindEdge[]
-}
-
-interface DocRewindResultPayload extends DocKey {
-  requestId?: string
-  previousHeadSequence: number
-  targetSequence: number
-  appliedSequence: number
-}
-
-interface DocSnapshotPreviewDataPayload extends DocKey {
-  requestId?: string
-  sequence: number
-  content: string
-  headSequence: number
-}
-
-interface ErrorPayload {
-  message?: string
-  projectId?: string
-  fileId?: string
-  requestId?: string
-}
-
-const joinScopedErrorMessages = new Set<string>([
-  'Authentication is required',
-  'Not authorized for this project',
-  'Not authorized for this file',
-  'Too many join attempts',
-  'Too many open documents in this session',
-  'Collaboration server is busy, try again later',
-  'File not found',
-  'Could not join document',
-])
-
-function isJoinErrorForDocument(payload: ErrorPayload, key: DocKey) {
-  const hasProjectId = typeof payload.projectId === 'string' && payload.projectId.length > 0
-  const hasFileId = typeof payload.fileId === 'string' && payload.fileId.length > 0
-
-  if (hasProjectId && hasFileId) {
-    return payload.projectId === key.projectId && payload.fileId === key.fileId
-  }
-
-  if (hasProjectId || hasFileId) {
-    return false
-  }
-
-  const message = payload.message?.trim() ?? ''
-  return joinScopedErrorMessages.has(message)
-}
-
-function createRequestId() {
-  if (
-    typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-  ) {
-    return crypto.randomUUID()
-  }
-
-  return `${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
 export interface CollabDocRewindResult {
@@ -119,12 +106,6 @@ export interface CollabDocSnapshotPreview {
   sequence: number
   content: string
   headSequence: number
-}
-
-interface ConnectedPayload {
-  actorType: 'anonymous' | 'token_present' | 'authenticated'
-  socketId: string
-  subject?: string
 }
 
 export interface CollabFileCreatedPayload {
@@ -150,20 +131,30 @@ export interface CollabFileDeletedPayload {
   deletedAt: string
 }
 
-export interface CollabDocDirtyStatePayload extends DocKey {
+export interface CollabDocDirtyStatePayload {
+  projectId: string
+  fileId: string
   isDirty: boolean
   updatedAt: string
 }
 
-export interface CollabDocCursorPayload extends DocKey {
-  socketId: string
-  subject: string
+export interface CollabCursorPosition {
   lineNumber: number
   column: number
   selectionStartLineNumber?: number
   selectionStartColumn?: number
   selectionEndLineNumber?: number
   selectionEndColumn?: number
+}
+
+export interface CollabDocCursorPayload extends CollabCursorPosition {
+  projectId: string
+  fileId: string
+  /** The other client's hub connection id. */
+  socketId: string
+  /** The other client's user id. */
+  subject: string
+  displayName?: string
   updatedAt: string
   cleared?: boolean
 }
@@ -181,9 +172,14 @@ export type WatchProjectCallbacks = {
   onFileCreated?: (payload: CollabFileCreatedPayload) => void
   onFileUpdated?: (payload: CollabFileUpdatedPayload) => void
   onFileDeleted?: (payload: CollabFileDeletedPayload) => void
+  /** A folder was created, renamed, moved or deleted (paths of files inside may have changed). */
+  onFoldersChanged?: () => void
   onDirtyStateChanged?: (payload: CollabDocDirtyStatePayload) => void
   onDocCursorChanged?: (payload: CollabDocCursorPayload) => void
   onProjectActivityChanged?: (payload: CollabProjectActivityPayload) => void
+  onPresenceChanged?: (participants: Participant[]) => void
+  onRoomUpdated?: (settings: RoomSettingsPayload) => void
+  onRoomDeleted?: (projectId: string) => void
 }
 
 export interface CollabTerminalDescriptor {
@@ -234,23 +230,28 @@ export type WatchTerminalCallbacks = {
   onTerminalList?: (payload: CollabTerminalListPayload) => void
   onTerminalState?: (payload: CollabTerminalStatePayload) => void
   onTerminalOutput?: (payload: CollabTerminalOutputPayload) => void
-  onTerminalAccessRequested?: (
-    payload: CollabTerminalAccessRequestedPayload,
-  ) => void
-  onTerminalAccessDecision?: (
-    payload: CollabTerminalAccessDecisionPayload,
-  ) => void
+  onTerminalAccessRequested?: (payload: CollabTerminalAccessRequestedPayload) => void
+  onTerminalAccessDecision?: (payload: CollabTerminalAccessDecisionPayload) => void
   onError?: (message: string) => void
 }
 
-interface CollabDocSession {
+export interface CollabDocSession {
   doc: Y.Doc
   destroy: () => void
 }
 
-interface CollabStatus {
+export interface JoinDocumentOptions {
+  /**
+   * The document was replaced (REST save, restore) or our generation went stale: the session is
+   * dead, destroy it and join the file again.
+   */
+  onReset?: () => void
+}
+
+export interface CollabStatus {
   state: 'idle' | 'connecting' | 'synced' | 'disconnected' | 'error'
   message?: string
+  role?: RoomRole | null
 }
 
 interface CollabClientOptions {
@@ -258,776 +259,877 @@ interface CollabClientOptions {
   onStatus?: (status: CollabStatus) => void
 }
 
-function toBase64(update: Uint8Array): string {
-  let binary = ''
-  update.forEach((value) => {
-    binary += String.fromCharCode(value)
-  })
+// ---------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------
 
+export function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  const chunk = 0x8000
+  for (let index = 0; index < bytes.length; index += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + chunk))
+  }
   return btoa(binary)
 }
 
-function fromBase64(encoded: string): Uint8Array | null {
-  try {
-    const binary = atob(encoded)
-    const bytes = new Uint8Array(binary.length)
+export function fromBase64(encoded: string): Uint8Array {
+  const binary = atob(encoded)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+  return bytes
+}
 
-    for (let index = 0; index < binary.length; index += 1) {
-      bytes[index] = binary.charCodeAt(index)
+/**
+ * The update that seeds a never-edited document from its stored text. Every client builds the
+ * same bytes (fixed client id 0), so two clients seeding at once insert the text only once.
+ */
+export function seedUpdate(text: string): Uint8Array {
+  const seed = new Y.Doc()
+  seed.clientID = 0
+  seed.getText('content').insert(0, text)
+  const update = Y.encodeStateAsUpdate(seed)
+  seed.destroy()
+  return update
+}
+
+/** Strips the transport prefix from a HubException ("… HubException: <reason>"). */
+function hubErrorMessage(error: unknown, fallback: string): string {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  const marker = 'HubException: '
+  const index = message.lastIndexOf(marker)
+  if (index >= 0) {
+    return message.slice(index + marker.length).trim() || fallback
+  }
+  return message.trim() || fallback
+}
+
+function notAvailable(feature: string) {
+  return new Error(`${feature} is not available yet.`)
+}
+
+const REMOTE = 'remote'
+const EMPTY_UPDATE_LENGTH = 2
+
+interface AwarenessUserState {
+  connectionId: string
+  userId: string
+  displayName: string
+  cursor: CollabCursorPosition | null
+}
+
+// ---------------------------------------------------------------------------------------------
+// One open file
+// ---------------------------------------------------------------------------------------------
+
+class DocumentSession {
+  readonly doc = new Y.Doc()
+  readonly awareness: Awareness
+  private generation = 0
+  private maxSeq = 0
+  private needsResync = false
+  private closed = false
+  private readonly connectionIdByClientId = new Map<number, string>()
+
+  constructor(
+    private readonly client: CollabClient,
+    readonly projectId: string,
+    readonly fileId: string,
+    private readonly options: JoinDocumentOptions,
+  ) {
+    this.awareness = new Awareness(this.doc)
+    this.doc.on('update', this.onLocalUpdate)
+    this.awareness.on('update', this.onAwarenessUpdate)
+    this.awareness.on('change', this.onAwarenessChange)
+  }
+
+  /** First load: rebuild the document from the server's log (and seed it if never edited). */
+  load(opened: OpenedDocument) {
+    if (this.closed) {
+      return
+    }
+    this.generation = opened.generation
+    this.maxSeq = opened.lastSeq
+    for (const update of opened.updates) {
+      Y.applyUpdate(this.doc, fromBase64(update), REMOTE)
     }
 
-    return bytes
-  } catch {
-    return null
+    if (opened.updates.length === 0 && opened.content) {
+      // Goes through onLocalUpdate, so it is sent to the server like any edit.
+      Y.applyUpdate(this.doc, seedUpdate(opened.content), 'seed')
+    }
+
+    this.publishLocalUser()
+  }
+
+  /** After a reconnect: catch up with the server and send whatever it missed. */
+  async resync() {
+    if (this.closed) {
+      return
+    }
+
+    const opened = await this.client.invoke<OpenedDocument>('OpenFile', this.fileId)
+    if (this.isClosed()) {
+      return
+    }
+
+    if (opened.generation !== this.generation) {
+      this.reset()
+      return
+    }
+
+    const server = new Y.Doc()
+    for (const update of opened.updates) {
+      const bytes = fromBase64(update)
+      Y.applyUpdate(server, bytes)
+      Y.applyUpdate(this.doc, bytes, REMOTE)
+    }
+    if (opened.updates.length === 0 && opened.content) {
+      Y.applyUpdate(server, seedUpdate(opened.content))
+      Y.applyUpdate(this.doc, seedUpdate(opened.content), REMOTE)
+    }
+    this.maxSeq = Math.max(this.maxSeq, opened.lastSeq)
+
+    const missing = Y.encodeStateAsUpdate(this.doc, Y.encodeStateVector(server))
+    server.destroy()
+    this.needsResync = false
+    if (missing.length > EMPTY_UPDATE_LENGTH) {
+      this.send(missing)
+    }
+
+    this.publishLocalUser()
+    this.sendLocalAwareness()
+  }
+
+  onRemoteUpdate(generation: number, seq: number, update: string) {
+    if (generation !== this.generation) {
+      return
+    }
+    Y.applyUpdate(this.doc, fromBase64(update), REMOTE)
+    this.maxSeq = Math.max(this.maxSeq, seq)
+  }
+
+  onRemoteAwareness(connectionId: string, update: string) {
+    applyAwarenessUpdate(this.awareness, fromBase64(update), connectionId)
+  }
+
+  onReset(generation: number) {
+    if (generation !== this.generation) {
+      this.reset()
+    }
+  }
+
+  /** Removes the cursors of connections that left the room. */
+  pruneAwareness(connectedIds: Set<string>) {
+    const gone = [...this.connectionIdByClientId.entries()]
+      .filter(([, connectionId]) => !connectedIds.has(connectionId))
+      .map(([clientId]) => clientId)
+    if (gone.length > 0) {
+      removeAwarenessStates(this.awareness, gone, REMOTE)
+    }
+  }
+
+  setCursor(cursor: CollabCursorPosition | null) {
+    this.awareness.setLocalStateField('cursor', cursor)
+  }
+
+  /** Saves the live text to the database now (instead of waiting for the next compaction). */
+  async compact(): Promise<boolean> {
+    if (this.closed || !this.client.canEdit() || this.maxSeq <= 0) {
+      return false
+    }
+
+    try {
+      return await this.client.invoke<boolean>(
+        'CompactDoc',
+        this.fileId,
+        this.generation,
+        this.maxSeq,
+        toBase64(Y.encodeStateAsUpdate(this.doc)),
+        this.doc.getText('content').toString(),
+      )
+    } catch {
+      return false
+    }
+  }
+
+  onRequestCompaction(generation: number) {
+    if (generation === this.generation) {
+      void this.compact()
+    }
+  }
+
+  close() {
+    if (this.closed) {
+      return
+    }
+    // Tell the others our cursor is gone before leaving the file.
+    this.awareness.setLocalState(null)
+    this.closed = true
+    this.doc.off('update', this.onLocalUpdate)
+    this.awareness.off('update', this.onAwarenessUpdate)
+    this.awareness.off('change', this.onAwarenessChange)
+    this.awareness.destroy()
+    this.doc.destroy()
+  }
+
+  /** A method, so TypeScript does not assume the flag is unchanged across an await. */
+  private isClosed() {
+    return this.closed
+  }
+
+  private reset() {
+    if (this.closed) {
+      return
+    }
+    this.options.onReset?.()
+  }
+
+  private publishLocalUser() {
+    const self = this.client.self()
+    const current = this.awareness.getLocalState() as Partial<AwarenessUserState> | null
+    this.awareness.setLocalState({
+      connectionId: this.client.connectionId() ?? '',
+      userId: self?.userId ?? '',
+      displayName: self?.displayName ?? '',
+      cursor: current?.cursor ?? null,
+    } satisfies AwarenessUserState)
+  }
+
+  private send(update: Uint8Array) {
+    if (!this.client.canEdit()) {
+      return
+    }
+    if (!this.client.isConnected()) {
+      this.needsResync = true
+      return
+    }
+
+    this.client
+      .invoke<number | null>('SendDocUpdate', this.fileId, this.generation, toBase64(update))
+      .then((seq) => {
+        if (seq === null) {
+          this.reset()
+          return
+        }
+        this.maxSeq = Math.max(this.maxSeq, seq)
+      })
+      .catch(() => {
+        // Lost on the way (disconnect): the resync after reconnecting sends it again.
+        this.needsResync = true
+      })
+  }
+
+  private readonly onLocalUpdate = (update: Uint8Array, origin: unknown) => {
+    if (origin === REMOTE || this.closed || !this.client.canEdit()) {
+      return
+    }
+    this.send(update)
+  }
+
+  private sendLocalAwareness() {
+    if (this.closed || !this.client.isConnected()) {
+      return
+    }
+    const update = encodeAwarenessUpdate(this.awareness, [this.doc.clientID])
+    void this.client.invoke('SendAwareness', this.fileId, toBase64(update)).catch(() => undefined)
+  }
+
+  private readonly onAwarenessUpdate = (
+    changes: { added: number[]; updated: number[]; removed: number[] },
+    origin: unknown,
+  ) => {
+    const isRemote = typeof origin === 'string' && origin !== 'local'
+    if (!isRemote) {
+      // Our own state changed (or was renewed, every 15 s): send it.
+      this.sendLocalAwareness()
+      return
+    }
+
+    // Someone new: send our state so they see our cursor straight away.
+    if (changes.added.some((clientId) => clientId !== this.doc.clientID)) {
+      this.sendLocalAwareness()
+    }
+  }
+
+  private readonly onAwarenessChange = (changes: {
+    added: number[]
+    updated: number[]
+    removed: number[]
+  }) => {
+    const now = new Date().toISOString()
+    const states = this.awareness.getStates()
+
+    for (const clientId of [...changes.added, ...changes.updated]) {
+      if (clientId === this.doc.clientID) {
+        continue
+      }
+      const state = states.get(clientId) as AwarenessUserState | undefined
+      if (!state?.connectionId) {
+        continue
+      }
+      this.connectionIdByClientId.set(clientId, state.connectionId)
+      this.client.emitCursor({
+        projectId: this.projectId,
+        fileId: this.fileId,
+        socketId: state.connectionId,
+        subject: state.userId,
+        displayName: state.displayName,
+        updatedAt: now,
+        lineNumber: state.cursor?.lineNumber ?? 1,
+        column: state.cursor?.column ?? 1,
+        selectionStartLineNumber: state.cursor?.selectionStartLineNumber,
+        selectionStartColumn: state.cursor?.selectionStartColumn,
+        selectionEndLineNumber: state.cursor?.selectionEndLineNumber,
+        selectionEndColumn: state.cursor?.selectionEndColumn,
+        cleared: !state.cursor,
+      })
+    }
+
+    for (const clientId of changes.removed) {
+      const connectionId = this.connectionIdByClientId.get(clientId)
+      this.connectionIdByClientId.delete(clientId)
+      if (!connectionId) {
+        continue
+      }
+      this.client.emitCursor({
+        projectId: this.projectId,
+        fileId: this.fileId,
+        socketId: connectionId,
+        subject: '',
+        updatedAt: now,
+        lineNumber: 1,
+        column: 1,
+        cleared: true,
+      })
+    }
+  }
+
+  /** True if local edits may not have reached the server (they are resent after reconnecting). */
+  get hasUnsentChanges() {
+    return this.needsResync
   }
 }
 
-function sameDoc(left: DocKey, right: DocKey) {
-  return left.projectId === right.projectId && left.fileId === right.fileId
-}
+// ---------------------------------------------------------------------------------------------
+// The client
+// ---------------------------------------------------------------------------------------------
 
 export class CollabClient {
   private readonly getToken: TokenProvider
   private readonly onStatus: ((status: CollabStatus) => void) | undefined
-  private socket: Socket | null = null
-  private connectPromise: Promise<Socket> | null = null
-  private currentSubject: string | null = null
-  private readonly joinedProjects = new Map<string, number>()
+  private connection: signalR.HubConnection | null = null
+  private startPromise: Promise<signalR.HubConnection> | null = null
+
+  private roomId: string | null = null
+  private roomPromise: Promise<void> | null = null
+  private role: RoomRole | null = null
+  private participants: Participant[] = []
+  private readonly watchers = new Set<{ projectId: string; callbacks: WatchProjectCallbacks }>()
+  private readonly sessions = new Map<string, DocumentSession>()
+  private knownActivitySubjects = new Set<string>()
+  /** Bumped by disconnect(): late failures of an abandoned connection must not touch the status. */
+  private epoch = 0
 
   constructor(options: CollabClientOptions) {
     this.getToken = options.getToken
     this.onStatus = options.onStatus
   }
 
-  async connect() {
-    if (this.socket && this.socket.connected) {
-      return this.socket
+  // ---- connection ----
+
+  async connect(): Promise<signalR.HubConnection> {
+    if (this.connection?.state === signalR.HubConnectionState.Connected) {
+      return this.connection
+    }
+    if (this.startPromise) {
+      return this.startPromise
     }
 
-    if (this.connectPromise) {
-      return this.connectPromise
+    this.startPromise = this.start()
+    try {
+      return await this.startPromise
+    } finally {
+      this.startPromise = null
+    }
+  }
+
+  private async start() {
+    if (!this.connection) {
+      this.connection = this.buildConnection()
     }
 
-    this.connectPromise = this.connectInternal()
+    const connection = this.connection
+    if (connection.state === signalR.HubConnectionState.Connected) {
+      return connection
+    }
+
+    if (connection.state === signalR.HubConnectionState.Disconnected) {
+      const epoch = this.epoch
+      this.status({ state: 'connecting' })
+      try {
+        await connection.start()
+      } catch (error) {
+        if (epoch === this.epoch) {
+          this.status({ state: 'error', message: hubErrorMessage(error, 'Could not connect to the live server.') })
+        }
+        throw error
+      }
+      return connection
+    }
+
+    // Connecting or reconnecting: wait for it.
+    await new Promise<void>((resolve, reject) => {
+      const timer = window.setInterval(() => {
+        if (connection.state === signalR.HubConnectionState.Connected) {
+          window.clearInterval(timer)
+          resolve()
+        } else if (connection.state === signalR.HubConnectionState.Disconnected) {
+          window.clearInterval(timer)
+          reject(new Error('Could not connect to the live server.'))
+        }
+      }, 200)
+    })
+    return connection
+  }
+
+  private buildConnection() {
+    const connection = new signalR.HubConnectionBuilder()
+      .withUrl(`${apiConfig.baseUrl}/hubs/room`, {
+        accessTokenFactory: async () => (await this.getToken()) ?? '',
+      })
+      // Keep retrying (up to every 10 s) instead of giving up after four attempts.
+      .withAutomaticReconnect({
+        nextRetryDelayInMilliseconds: (context) =>
+          Math.min(10_000, [0, 1000, 2000, 5000][context.previousRetryCount] ?? 10_000),
+      })
+      .configureLogging(signalR.LogLevel.Warning)
+      .build()
+
+    connection.on('PresenceChanged', (participants: Participant[]) => this.onPresence(participants))
+    connection.on('DocUpdate', (fileId: string, generation: number, seq: number, update: string) => {
+      this.sessions.get(fileId)?.onRemoteUpdate(generation, seq, update)
+    })
+    connection.on('Awareness', (fileId: string, connectionId: string, update: string) => {
+      this.sessions.get(fileId)?.onRemoteAwareness(connectionId, update)
+    })
+    connection.on('RequestCompaction', (fileId: string, generation: number) => {
+      this.sessions.get(fileId)?.onRequestCompaction(generation)
+    })
+    connection.on('DocReset', (fileId: string, generation: number) => {
+      this.sessions.get(fileId)?.onReset(generation)
+    })
+    connection.on('FileCreated', (file: HubFileItem) => {
+      this.forWatchers((projectId, callbacks) =>
+        callbacks.onFileCreated?.({
+          id: file.id,
+          projectId,
+          path: file.path,
+          createdAt: file.updatedAt,
+          updatedAt: file.updatedAt,
+        }),
+      )
+    })
+    connection.on('FileUpdated', (file: HubFileItem) => {
+      this.forWatchers((projectId, callbacks) =>
+        callbacks.onFileUpdated?.({
+          id: file.id,
+          projectId,
+          path: file.path,
+          createdAt: file.updatedAt,
+          updatedAt: file.updatedAt,
+        }),
+      )
+    })
+    connection.on('FileDeleted', (fileId: string) => {
+      const deletedAt = new Date().toISOString()
+      this.forWatchers((projectId, callbacks) =>
+        callbacks.onFileDeleted?.({ id: fileId, projectId, path: '', deletedAt }),
+      )
+    })
+    const onFolders = (_folder?: HubFolderItem | string) => {
+      this.forWatchers((_projectId, callbacks) => callbacks.onFoldersChanged?.())
+    }
+    connection.on('FolderCreated', onFolders)
+    connection.on('FolderUpdated', onFolders)
+    connection.on('FolderDeleted', onFolders)
+    connection.on('RoomUpdated', (settings: RoomSettingsPayload) => {
+      this.forWatchers((_projectId, callbacks) => callbacks.onRoomUpdated?.(settings))
+    })
+    connection.on('RoomDeleted', (roomId: string) => {
+      this.forWatchers((_projectId, callbacks) => callbacks.onRoomDeleted?.(roomId))
+    })
+
+    connection.onreconnecting(() => {
+      this.status({ state: 'disconnected', message: 'Connection lost, reconnecting…' })
+    })
+    connection.onreconnected(() => {
+      void this.afterReconnect()
+    })
+    connection.onclose(() => {
+      if (this.roomId) {
+        this.status({ state: 'error', message: 'Disconnected from the live server.' })
+      }
+    })
+
+    return connection
+  }
+
+  /** The server forgot this connection: join the room and reopen the files again. */
+  private async afterReconnect() {
+    const roomId = this.roomId
+    if (!roomId) {
+      return
+    }
 
     try {
-      return await this.connectPromise
+      this.roomId = null
+      await this.ensureRoom(roomId)
+      await Promise.all([...this.sessions.values()].map((session) => session.resync()))
+      this.status({ state: 'synced' })
+    } catch (error) {
+      this.status({ state: 'error', message: hubErrorMessage(error, 'Could not rejoin the room.') })
+    }
+  }
+
+  invoke<T = void>(method: string, ...args: unknown[]): Promise<T> {
+    if (!this.connection) {
+      return Promise.reject(new Error('Not connected.'))
+    }
+    return this.connection.invoke<T>(method, ...args)
+  }
+
+  isConnected() {
+    return this.connection?.state === signalR.HubConnectionState.Connected
+  }
+
+  connectionId() {
+    return this.connection?.connectionId ?? null
+  }
+
+  self(): Participant | null {
+    const id = this.connectionId()
+    return this.participants.find((participant) => participant.connectionId === id) ?? null
+  }
+
+  canEdit() {
+    return this.role === 'editor' || this.role === 'owner'
+  }
+
+  getRole() {
+    return this.role
+  }
+
+  private status(status: CollabStatus) {
+    this.onStatus?.({ ...status, role: this.role })
+  }
+
+  private forWatchers(fn: (projectId: string, callbacks: WatchProjectCallbacks) => void) {
+    for (const watcher of this.watchers) {
+      if (watcher.projectId === this.roomId) {
+        fn(watcher.projectId, watcher.callbacks)
+      }
+    }
+  }
+
+  // ---- room ----
+
+  private async ensureRoom(projectId: string) {
+    await this.connect()
+    if (this.roomId === projectId) {
+      return
+    }
+    if (this.roomPromise) {
+      await this.roomPromise.catch(() => undefined)
+      if (this.roomId === projectId) {
+        return
+      }
+    }
+
+    this.roomPromise = (async () => {
+      // Files of another room cannot stay open.
+      for (const session of this.sessions.values()) {
+        if (session.projectId !== projectId) {
+          session.close()
+          this.sessions.delete(session.fileId)
+        }
+      }
+
+      const result = await this.invoke<JoinRoomResult>('JoinRoom', projectId)
+      this.roomId = projectId
+      this.role = result.role
+      this.onPresence(result.participants)
+    })()
+
+    try {
+      await this.roomPromise
+    } catch (error) {
+      throw new Error(hubErrorMessage(error, 'Could not join the room.'))
     } finally {
-      this.connectPromise = null
+      this.roomPromise = null
     }
   }
 
-  private async connectInternal() {
-    if (this.socket && this.socket.connected) {
-      return this.socket
+  private async leaveRoomIfUnused(projectId: string) {
+    if (this.roomId !== projectId) {
+      return
+    }
+    const watched = [...this.watchers].some((watcher) => watcher.projectId === projectId)
+    if (watched || this.sessions.size > 0) {
+      return
     }
 
-    if (this.socket) {
-      this.socket.removeAllListeners()
-      this.socket.disconnect()
-      this.socket = null
-      this.currentSubject = null
-      this.joinedProjects.clear()
+    this.roomId = null
+    this.role = null
+    this.participants = []
+    this.knownActivitySubjects.clear()
+    if (this.isConnected()) {
+      await this.invoke('LeaveRoom').catch(() => undefined)
+    }
+  }
+
+  private onPresence(participants: Participant[]) {
+    this.participants = participants
+    const ownConnectionId = this.connectionId()
+    const connected = new Set(participants.map((participant) => participant.connectionId))
+    for (const session of this.sessions.values()) {
+      session.pruneAwareness(connected)
     }
 
-    this.onStatus?.({ state: 'connecting' })
-    const token = await this.getToken()
+    // Replay presence as per-user "activity" (which file each collaborator is looking at).
+    const now = new Date().toISOString()
+    const others = participants.filter((participant) => participant.connectionId !== ownConnectionId)
+    const present = new Set(others.map((participant) => participant.userId))
 
-    const socket = io(apiConfig.baseUrl || undefined, {
-      transports: ['websocket'],
-      autoConnect: false,
-      auth: token
-        ? {
-            token,
-          }
-        : undefined,
-    })
-
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        cleanup()
-        reject(new Error('Timed out connecting to collaboration server'))
-      }, 6000)
-
-      const onConnected = (payload?: ConnectedPayload) => {
-        cleanup()
-        this.currentSubject = payload?.subject ?? null
-        this.onStatus?.({ state: 'synced' })
-        resolve()
+    this.forWatchers((projectId, callbacks) => {
+      callbacks.onPresenceChanged?.(participants)
+      for (const subject of this.knownActivitySubjects) {
+        if (!present.has(subject)) {
+          callbacks.onProjectActivityChanged?.({
+            projectId,
+            fileId: null,
+            socketId: '',
+            subject,
+            updatedAt: now,
+            cleared: true,
+          })
+        }
       }
-
-      const onError = (error: unknown) => {
-        cleanup()
-        this.onStatus?.({
-          state: 'error',
-          message: 'Could not connect to collaboration server',
+      for (const participant of others) {
+        callbacks.onProjectActivityChanged?.({
+          projectId,
+          fileId: participant.activeFileId,
+          socketId: participant.connectionId,
+          subject: participant.userId,
+          updatedAt: now,
+          cleared: participant.activeFileId === null,
         })
-        reject(error instanceof Error ? error : new Error(String(error)))
       }
-
-      const cleanup = () => {
-        clearTimeout(timeout)
-        socket.off('collab:connected', onConnected)
-        socket.off('connect_error', onError)
-      }
-
-      socket.on('collab:connected', onConnected)
-      socket.on('connect_error', onError)
-      socket.connect()
     })
-
-    socket.on('disconnect', () => {
-      this.currentSubject = null
-      this.onStatus?.({
-        state: 'disconnected',
-        message: 'Collaboration disconnected',
-      })
-    })
-
-    socket.on('connect', () => {
-      this.onStatus?.({ state: 'synced' })
-    })
-
-    this.socket = socket
-    return socket
+    this.knownActivitySubjects = present
   }
+
+  emitCursor(payload: CollabDocCursorPayload) {
+    this.forWatchers((_projectId, callbacks) => callbacks.onDocCursorChanged?.(payload))
+  }
+
+  async watchProject(projectId: string, callbacks: WatchProjectCallbacks): Promise<() => void> {
+    const watcher = { projectId, callbacks }
+    const epoch = this.epoch
+    this.watchers.add(watcher)
+
+    try {
+      await this.ensureRoom(projectId)
+    } catch (error) {
+      this.watchers.delete(watcher)
+      if (epoch === this.epoch) {
+        this.status({ state: 'error', message: error instanceof Error ? error.message : 'Could not join the room.' })
+      }
+      throw error
+    }
+
+    if (this.roomId === projectId) {
+      callbacks.onPresenceChanged?.(this.participants)
+    }
+
+    return () => {
+      this.watchers.delete(watcher)
+      void this.leaveRoomIfUnused(projectId)
+    }
+  }
+
+  // ---- documents ----
 
   async joinDocument(
     projectId: string,
     fileId: string,
+    options: JoinDocumentOptions = {},
   ): Promise<CollabDocSession> {
-    const socket = await this.connect()
+    const epoch = this.epoch
+    this.status({ state: 'connecting' })
 
-    const doc = new Y.Doc()
-    const key = { projectId, fileId }
-    let isApplyingRemote = false
-    let joinedDocument = false
-    let disposed = false
+    let session: DocumentSession | null = null
+    try {
+      await this.ensureRoom(projectId)
 
-    const dispose = (emitLeave: boolean) => {
-      if (disposed) {
-        return
-      }
+      // Only one session per file.
+      this.sessions.get(fileId)?.close()
+      session = new DocumentSession(this, projectId, fileId, options)
+      this.sessions.set(fileId, session)
 
-      disposed = true
-      if (emitLeave && joinedDocument) {
-        socket.emit('collab:doc:leave', {
-          projectId,
-          fileId,
-        })
-      }
-
-      doc.off('update', onDocChange)
-      socket.off('collab:doc:sync', onDocSync)
-      socket.off('collab:doc:update', onDocUpdate)
-      socket.off('collab:error', onError)
-      doc.destroy()
-    }
-
-    const onDocSync = (payload: DocSyncPayload) => {
-      if (!sameDoc(payload, key)) {
-        return
-      }
-
-      const update = fromBase64(payload.update)
-      if (!update) {
-        this.onStatus?.({
-          state: 'error',
-          message: 'Invalid initial document state from server',
-        })
-        return
-      }
-
-      isApplyingRemote = true
-      Y.applyUpdate(doc, update, 'remote')
-      isApplyingRemote = false
-      this.onStatus?.({ state: 'synced' })
-    }
-
-    const onDocUpdate = (payload: DocUpdatePayload) => {
-      if (!sameDoc(payload, key)) {
-        return
-      }
-
-      const update = fromBase64(payload.update)
-      if (!update) {
-        return
-      }
-
-      isApplyingRemote = true
-      Y.applyUpdate(doc, update, 'remote')
-      isApplyingRemote = false
-    }
-
-    const onDocChange = (update: Uint8Array, origin: unknown) => {
-      if (origin === 'remote' || origin === 'preview' || isApplyingRemote) {
-        return
-      }
-
-      socket.emit('collab:doc:update', {
-        projectId,
-        fileId,
-        update: toBase64(update),
-      })
-    }
-
-    const onError = (payload: ErrorPayload) => {
-      if (
-        payload.projectId &&
-        payload.fileId &&
-        (payload.projectId !== key.projectId || payload.fileId !== key.fileId)
-      ) {
-        return
-      }
-
-      const message = payload.message ?? 'Collaboration error'
-      this.onStatus?.({ state: 'error', message })
-    }
-
-    socket.on('collab:doc:sync', onDocSync)
-    socket.on('collab:doc:update', onDocUpdate)
-    socket.on('collab:error', onError)
-    doc.on('update', onDocChange)
-
-    this.onStatus?.({ state: 'connecting' })
-    await new Promise<void>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        cleanup()
-        reject(new Error('Timed out waiting for initial document sync'))
-      }, 15000)
-
-      const onSynced = (payload: DocSyncPayload) => {
-        if (!sameDoc(payload, key)) {
-          return
+      const opened = await this.invoke<OpenedDocument>('OpenFile', fileId)
+      session.load(opened)
+    } catch (error) {
+      if (session) {
+        session.close()
+        if (this.sessions.get(fileId) === session) {
+          this.sessions.delete(fileId)
         }
-
-        joinedDocument = true
-        cleanup()
-        resolve()
       }
-
-      const onCollabError = (payload: ErrorPayload) => {
-        if (!isJoinErrorForDocument(payload, key)) {
-          return
-        }
-
-        const message = payload.message ?? 'Collaboration error'
-        cleanup()
-        reject(new Error(message))
+      const message = hubErrorMessage(error, 'Could not open the file for live editing.')
+      if (epoch === this.epoch) {
+        this.status({ state: 'error', message })
       }
+      throw new Error(message)
+    }
 
-      const cleanup = () => {
-        clearTimeout(timeout)
-        socket.off('collab:doc:sync', onSynced)
-        socket.off('collab:error', onCollabError)
-      }
-
-      socket.on('collab:doc:sync', onSynced)
-      socket.on('collab:error', onCollabError)
-
-      socket.emit('collab:doc:join', {
-        projectId,
-        fileId,
-      })
-    })
-    .catch((error) => {
-      dispose(false)
-      throw error
-    })
-
-    this.onStatus?.({ state: 'synced' })
+    this.status({ state: 'synced' })
+    const opened = session
 
     return {
-      doc,
+      doc: opened.doc,
       destroy: () => {
-        dispose(true)
+        opened.close()
+        if (this.sessions.get(fileId) !== opened) {
+          return
+        }
+        this.sessions.delete(fileId)
+        if (this.isConnected() && this.roomId === projectId) {
+          void this.invoke('CloseFile', fileId).catch(() => undefined)
+        }
+        void this.leaveRoomIfUnused(projectId)
       },
     }
   }
 
-  async watchProject(
-    projectId: string,
-    callbacks: WatchProjectCallbacks,
-  ): Promise<() => void> {
-    const socket = await this.connect()
-
-    const onFileCreated = (payload: CollabFileCreatedPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onFileCreated?.(payload)
-    }
-
-    const onFileUpdated = (payload: CollabFileUpdatedPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onFileUpdated?.(payload)
-    }
-
-    const onFileDeleted = (payload: CollabFileDeletedPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onFileDeleted?.(payload)
-    }
-
-    const onDirtyStateChanged = (payload: CollabDocDirtyStatePayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onDirtyStateChanged?.(payload)
-    }
-
-    const onDocCursorChanged = (payload: CollabDocCursorPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onDocCursorChanged?.(payload)
-    }
-
-    const onProjectActivityChanged = (payload: CollabProjectActivityPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onProjectActivityChanged?.(payload)
-    }
-
-    socket.on('collab:file:created', onFileCreated)
-    socket.on('collab:file:updated', onFileUpdated)
-    socket.on('collab:file:deleted', onFileDeleted)
-    socket.on('collab:doc:dirty-state', onDirtyStateChanged)
-    socket.on('collab:doc:cursor', onDocCursorChanged)
-    socket.on('collab:project:activity', onProjectActivityChanged)
-    this.retainProject(socket, projectId)
-
-    return () => {
-      this.releaseProject(socket, projectId)
-      socket.off('collab:file:created', onFileCreated)
-      socket.off('collab:file:updated', onFileUpdated)
-      socket.off('collab:file:deleted', onFileDeleted)
-      socket.off('collab:doc:dirty-state', onDirtyStateChanged)
-      socket.off('collab:doc:cursor', onDocCursorChanged)
-      socket.off('collab:project:activity', onProjectActivityChanged)
-    }
+  /** Writes the live text of an open file to the database now. Resolves false if nothing was saved. */
+  async saveDocument(fileId: string) {
+    return (await this.sessions.get(fileId)?.compact()) ?? false
   }
 
-  async sendDocCursor(
-    projectId: string,
-    fileId: string,
-    payload: {
-      lineNumber: number
-      column: number
-      selectionStartLineNumber?: number
-      selectionStartColumn?: number
-      selectionEndLineNumber?: number
-      selectionEndColumn?: number
-    },
-  ) {
-    const socket = await this.connect()
-    socket.emit('collab:doc:cursor', {
-      projectId,
-      fileId,
-      ...payload,
-    })
+  async sendDocCursor(_projectId: string, fileId: string, payload: CollabCursorPosition) {
+    this.sessions.get(fileId)?.setCursor(payload)
   }
 
-  async sendProjectActivity(projectId: string, fileId: string | null) {
-    const socket = await this.connect()
-    socket.emit('collab:project:activity', {
-      projectId,
-      fileId,
-    })
-  }
-
-  async watchTerminals(
-    projectId: string,
-    callbacks: WatchTerminalCallbacks,
-  ): Promise<() => void> {
-    const socket = await this.connect()
-
-    const onTerminalList = (payload: CollabTerminalListPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onTerminalList?.(payload)
-    }
-
-    const onTerminalState = (payload: CollabTerminalStatePayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onTerminalState?.(payload)
-    }
-
-    const onTerminalOutput = (payload: CollabTerminalOutputPayload) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onTerminalOutput?.(payload)
-    }
-
-    const onTerminalAccessRequested = (
-      payload: CollabTerminalAccessRequestedPayload,
-    ) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onTerminalAccessRequested?.(payload)
-    }
-
-    const onTerminalAccessDecision = (
-      payload: CollabTerminalAccessDecisionPayload,
-    ) => {
-      if (payload.projectId !== projectId) {
-        return
-      }
-
-      callbacks.onTerminalAccessDecision?.(payload)
-    }
-
-    const onError = (payload: { message?: string }) => {
-      callbacks.onError?.(payload.message ?? 'Collaboration error')
-    }
-
-    socket.on('collab:terminal:list', onTerminalList)
-    socket.on('collab:terminal:state', onTerminalState)
-    socket.on('collab:terminal:output', onTerminalOutput)
-    socket.on('collab:terminal:access:requested', onTerminalAccessRequested)
-    socket.on('collab:terminal:access:decision', onTerminalAccessDecision)
-    socket.on('collab:error', onError)
-
-    this.retainProject(socket, projectId)
-    socket.emit('collab:terminal:list', { projectId })
-
-    return () => {
-      this.releaseProject(socket, projectId)
-      socket.off('collab:terminal:list', onTerminalList)
-      socket.off('collab:terminal:state', onTerminalState)
-      socket.off('collab:terminal:output', onTerminalOutput)
-      socket.off('collab:terminal:access:requested', onTerminalAccessRequested)
-      socket.off('collab:terminal:access:decision', onTerminalAccessDecision)
-      socket.off('collab:error', onError)
-    }
-  }
-
-  async joinTerminal(projectId: string, ownerSubject: string) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:join', {
-      projectId,
-      ownerSubject,
-    })
-  }
-
-  async leaveTerminal(projectId: string, ownerSubject: string) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:leave', {
-      projectId,
-      ownerSubject,
-    })
-  }
-
-  async sendTerminalInput(
-    projectId: string,
-    ownerSubject: string,
-    input: string,
-  ) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:input', {
-      projectId,
-      ownerSubject,
-      input,
-    })
-  }
-
-  async openTerminal(
-    projectId: string,
-    ownerSubject: string,
-    size?: { cols: number; rows: number },
-  ) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:open', {
-      projectId,
-      ownerSubject,
-      cols: size?.cols,
-      rows: size?.rows,
-    })
-  }
-
-  async resizeTerminal(
-    projectId: string,
-    ownerSubject: string,
-    size: { cols: number; rows: number },
-  ) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:resize', {
-      projectId,
-      ownerSubject,
-      cols: size.cols,
-      rows: size.rows,
-    })
-  }
-
-  async closeTerminal(projectId: string, ownerSubject: string) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:close', {
-      projectId,
-      ownerSubject,
-    })
-  }
-
-  async requestTerminalAccess(projectId: string, ownerSubject: string) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:access:request', {
-      projectId,
-      ownerSubject,
-    })
-  }
-
-  async decideTerminalAccess(
-    projectId: string,
-    ownerSubject: string,
-    requesterSubject: string,
-    approve: boolean,
-  ) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:access:decision', {
-      projectId,
-      ownerSubject,
-      requesterSubject,
-      approve,
-    })
-  }
-
-  async revokeTerminalControl(projectId: string, ownerSubject: string) {
-    const socket = await this.connect()
-    socket.emit('collab:terminal:control:revoke', {
-      projectId,
-      ownerSubject,
-    })
+  /** Presence comes from OpenFile / CloseFile now; kept for the hook's call sites. */
+  async sendProjectActivity(_projectId: string, _fileId: string | null) {
+    return undefined
   }
 
   getCurrentSubject() {
-    return this.currentSubject
+    return this.self()?.userId ?? null
   }
 
   getCurrentSocketId() {
-    return this.socket?.id ?? null
+    return this.connectionId()
   }
 
-  async markDocumentSaved(projectId: string, fileId: string) {
-    const socket = await this.connect()
-    socket.emit('collab:doc:saved', {
-      projectId,
-      fileId,
-    })
+  /** Saving happens live; kept for the hook's call sites. */
+  async markDocumentSaved(_projectId: string, _fileId: string) {
+    return undefined
   }
 
-  async getDocumentTimeline(
+  // ---- history (snapshots are not implemented on the backend yet) ----
+
+  getDocumentTimeline(
     projectId: string,
     fileId: string,
-    options?: { limit?: number; beforeSequence?: number },
+    _options?: { limit?: number; beforeSequence?: number },
   ): Promise<CollabDocTimelineResponse> {
-    const socket = await this.connect()
-    const requestId = createRequestId()
-
-    return new Promise<CollabDocTimelineResponse>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        cleanup()
-        reject(new Error('Timed out waiting for document timeline'))
-      }, 6000)
-
-      const onTimeline = (payload: DocTimelinePayload) => {
-        if (payload.projectId !== projectId || payload.fileId !== fileId) {
-          return
-        }
-
-        if ((payload.requestId ?? '') !== requestId) {
-          return
-        }
-
-        cleanup()
-        resolve(payload)
-      }
-
-      const onError = (payload: ErrorPayload) => {
-        if ((payload.requestId ?? '') !== requestId) {
-          return
-        }
-
-        cleanup()
-        reject(new Error(payload.message ?? 'Could not load document timeline'))
-      }
-
-      const cleanup = () => {
-        clearTimeout(timeout)
-        socket.off('collab:doc:timeline', onTimeline)
-        socket.off('collab:error', onError)
-      }
-
-      socket.on('collab:doc:timeline', onTimeline)
-      socket.on('collab:error', onError)
-      socket.emit('collab:doc:timeline:list', {
-        projectId,
-        fileId,
-        requestId,
-        limit: options?.limit,
-        beforeSequence: options?.beforeSequence,
-      })
-    })
+    return Promise.resolve({ projectId, fileId, headSequence: 0, entries: [], rewindEdges: [] })
   }
 
-  async rewindDocument(
-    projectId: string,
-    fileId: string,
-    targetSequence: number,
-    expectedHeadSequence?: number,
+  rewindDocument(
+    _projectId: string,
+    _fileId: string,
+    _targetSequence: number,
+    _expectedHeadSequence?: number,
   ): Promise<CollabDocRewindResult> {
-    const socket = await this.connect()
-    const requestId = createRequestId()
-
-    return new Promise<CollabDocRewindResult>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        cleanup()
-        reject(new Error('Timed out waiting for rewind result'))
-      }, 6000)
-
-      const onResult = (payload: DocRewindResultPayload) => {
-        if (payload.projectId !== projectId || payload.fileId !== fileId) {
-          return
-        }
-
-        if ((payload.requestId ?? '') !== requestId) {
-          return
-        }
-
-        cleanup()
-        resolve(payload)
-      }
-
-      const onError = (payload: ErrorPayload) => {
-        if ((payload.requestId ?? '') !== requestId) {
-          return
-        }
-
-        cleanup()
-        reject(new Error(payload.message ?? 'Could not rewind document'))
-      }
-
-      const cleanup = () => {
-        clearTimeout(timeout)
-        socket.off('collab:doc:rewind:result', onResult)
-        socket.off('collab:error', onError)
-      }
-
-      socket.on('collab:doc:rewind:result', onResult)
-      socket.on('collab:error', onError)
-      socket.emit('collab:doc:rewind', {
-        projectId,
-        fileId,
-        requestId,
-        targetSequence,
-        expectedHeadSequence,
-      })
-    })
+    return Promise.reject(notAvailable('History'))
   }
 
-  async getSnapshotPreview(
-    projectId: string,
-    fileId: string,
-    sequence: number,
-  ): Promise<CollabDocSnapshotPreview> {
-    const socket = await this.connect()
-    const requestId = createRequestId()
-
-    return new Promise<CollabDocSnapshotPreview>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        cleanup()
-        reject(new Error('Timed out waiting for snapshot preview'))
-      }, 6000)
-
-      const onPreview = (payload: DocSnapshotPreviewDataPayload) => {
-        if (payload.projectId !== projectId || payload.fileId !== fileId) {
-          return
-        }
-
-        if ((payload.requestId ?? '') !== requestId) {
-          return
-        }
-
-        cleanup()
-        resolve(payload)
-      }
-
-      const onError = (payload: ErrorPayload) => {
-        if ((payload.requestId ?? '') !== requestId) {
-          return
-        }
-
-        cleanup()
-        reject(new Error(payload.message ?? 'Could not load snapshot preview'))
-      }
-
-      const cleanup = () => {
-        clearTimeout(timeout)
-        socket.off('collab:doc:snapshot:preview:data', onPreview)
-        socket.off('collab:error', onError)
-      }
-
-      socket.on('collab:doc:snapshot:preview:data', onPreview)
-      socket.on('collab:error', onError)
-      socket.emit('collab:doc:snapshot:preview', {
-        projectId,
-        fileId,
-        sequence,
-        requestId,
-      })
-    })
+  getSnapshotPreview(_projectId: string, _fileId: string, _sequence: number): Promise<CollabDocSnapshotPreview> {
+    return Promise.reject(notAvailable('History'))
   }
+
+  // ---- terminal (future work on the backend) ----
+
+  watchTerminals(_projectId: string, callbacks: WatchTerminalCallbacks): Promise<() => void> {
+    callbacks.onError?.('The shared terminal is not available yet.')
+    return Promise.resolve(() => undefined)
+  }
+
+  async joinTerminal(_projectId: string, _ownerSubject: string) {
+    return undefined
+  }
+
+  async leaveTerminal(_projectId: string, _ownerSubject: string) {
+    return undefined
+  }
+
+  async sendTerminalInput(_projectId: string, _ownerSubject: string, _input: string) {
+    return undefined
+  }
+
+  async openTerminal(_projectId: string, _ownerSubject: string, _size?: { cols: number; rows: number }) {
+    return undefined
+  }
+
+  async resizeTerminal(_projectId: string, _ownerSubject: string, _size: { cols: number; rows: number }) {
+    return undefined
+  }
+
+  async closeTerminal(_projectId: string, _ownerSubject: string) {
+    return undefined
+  }
+
+  async requestTerminalAccess(_projectId: string, _ownerSubject: string) {
+    return undefined
+  }
+
+  async decideTerminalAccess(
+    _projectId: string,
+    _ownerSubject: string,
+    _requesterSubject: string,
+    _approve: boolean,
+  ) {
+    return undefined
+  }
+
+  async revokeTerminalControl(_projectId: string, _ownerSubject: string) {
+    return undefined
+  }
+
+  // ---- teardown ----
 
   disconnect() {
-    if (!this.socket) {
-      return
+    this.epoch += 1
+    for (const session of this.sessions.values()) {
+      session.close()
     }
+    this.sessions.clear()
+    this.watchers.clear()
+    this.roomId = null
+    this.role = null
+    this.participants = []
+    this.knownActivitySubjects.clear()
 
-    this.socket.disconnect()
-    this.socket = null
-    this.currentSubject = null
-    this.joinedProjects.clear()
-    this.onStatus?.({ state: 'idle' })
-  }
-
-  private retainProject(socket: Socket, projectId: string) {
-    const count = this.joinedProjects.get(projectId) ?? 0
-    if (count === 0) {
-      socket.emit('collab:join-project', projectId)
+    const connection = this.connection
+    this.connection = null
+    if (connection) {
+      void connection.stop().catch(() => undefined)
     }
-
-    this.joinedProjects.set(projectId, count + 1)
-  }
-
-  private releaseProject(socket: Socket, projectId: string) {
-    const count = this.joinedProjects.get(projectId)
-    if (!count) {
-      return
-    }
-
-    if (count > 1) {
-      this.joinedProjects.set(projectId, count - 1)
-      return
-    }
-
-    this.joinedProjects.delete(projectId)
-    socket.emit('collab:leave-project', projectId)
+    this.onStatus?.({ state: 'idle', role: null })
   }
 }

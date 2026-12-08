@@ -13,6 +13,8 @@ interface EditorPaneProps {
   initialValue: string
   instanceNonce?: number
   isDirty: boolean
+  /** Viewers, and while the live document is still loading. */
+  readOnly?: boolean
   saveError: string | null
   collabState?: {
     connectionState: 'idle' | 'connecting' | 'synced' | 'disconnected' | 'error'
@@ -27,11 +29,27 @@ interface EditorPaneProps {
   onChange: (nextValue: string) => void
 }
 
+function liveLabel(state: 'idle' | 'connecting' | 'synced' | 'disconnected' | 'error') {
+  switch (state) {
+    case 'synced':
+      return 'Live'
+    case 'connecting':
+      return 'Connecting…'
+    case 'disconnected':
+      return 'Reconnecting…'
+    case 'error':
+      return 'Offline'
+    default:
+      return ''
+  }
+}
+
 export default function EditorPane({
   file,
   initialValue,
   instanceNonce = 0,
   isDirty,
+  readOnly = false,
   saveError,
   collabState,
   aiResponse = null,
@@ -196,7 +214,12 @@ export default function EditorPane({
               {isDirty ? 'Unsaved changes' : 'Saved'}
             </span>
             {collabState && collabState.connectionState !== 'idle' ? (
-              <span className={workspaceHudChipClass}>Live: {collabState.connectionState}</span>
+              <span className={workspaceHudChipClass} title={collabState.message ?? undefined}>
+                {liveLabel(collabState.connectionState)}
+              </span>
+            ) : null}
+            {readOnly && collabState?.connectionState !== 'connecting' ? (
+              <span className={workspaceHudChipClass}>Read-only</span>
             ) : null}
             {aiResponse ? (
               <span className={workspaceHudChipClass}>AI diff preview</span>
@@ -318,6 +341,7 @@ export default function EditorPane({
                   }}
                   theme={monacoTheme}
                   options={{
+                    readOnly,
                     automaticLayout: true,
                     minimap: { enabled: true },
                     lineNumbers: 'on',

@@ -290,6 +290,11 @@ function toFile(projectId: string, file: FileContent): FileDto {
   }
 }
 
+/** Records the room of a file the UI learned about from a live event. */
+export function rememberFileRoom(fileId: string, projectId: string) {
+  roomIdByFileId.set(fileId, projectId)
+}
+
 function roomOfFile(fileId: string): string {
   const projectId = roomIdByFileId.get(fileId)
   if (!projectId) {

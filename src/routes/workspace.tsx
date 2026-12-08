@@ -45,6 +45,7 @@ import {
   listProjectMembers,
   listProjects,
   removeProjectMember,
+  rememberFileRoom,
   renameFolder,
   revokeProjectInvite,
   updateMyProjectMemberProfile,
@@ -295,25 +296,55 @@ function WorkspaceWithHostedAuth() {
 
   const onCollabFileCreated = useCallback(
     (payload: CollabFileCreatedPayload) => {
+      rememberFileRoom(payload.id, payload.projectId)
+      const known = queryClient
+        .getQueryData<FileDto[]>(['workspace', 'files', true, payload.projectId])
+        ?.find((file) => file.id === payload.id)
       upsertFileInCache({
         ...payload,
-        content: '',
+        content: known?.content ?? '',
         ownerSubject: null,
       })
     },
-    [upsertFileInCache],
+    [queryClient, upsertFileInCache],
   )
 
+  // Rename, move or save: patch the cached entry. Live files get their text from the shared
+  // document, so there is no need to refetch every file's content.
   const onCollabFileUpdated = useCallback(
     (payload: CollabFileUpdatedPayload) => {
-      queryClient
-        .invalidateQueries({
-          queryKey: ['workspace', 'files', true, payload.projectId],
-        })
-        .catch(() => undefined)
+      rememberFileRoom(payload.id, payload.projectId)
+      const known = queryClient
+        .getQueryData<FileDto[]>(['workspace', 'files', true, payload.projectId])
+        ?.find((file) => file.id === payload.id)
+
+      if (!known) {
+        queryClient
+          .invalidateQueries({ queryKey: ['workspace', 'files', true, payload.projectId] })
+          .catch(() => undefined)
+        return
+      }
+
+      upsertFileInCache({ ...known, path: payload.path, updatedAt: payload.updatedAt })
     },
-    [queryClient],
+    [queryClient, upsertFileInCache],
   )
+
+  const onCollabFoldersChanged = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['workspace', 'folders'] }).catch(() => undefined)
+    queryClient.invalidateQueries({ queryKey: ['workspace', 'files'] }).catch(() => undefined)
+  }, [queryClient])
+
+  const onCollabRoomDeleted = useCallback(() => {
+    toastError('This project was deleted.')
+    queryClient.invalidateQueries({ queryKey: ['projects'] }).catch(() => undefined)
+    void navigate({ to: '/projects' })
+  }, [navigate, queryClient, toastError])
+
+  const onCollabRoomUpdated = useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: ['workspace', 'projects'] }).catch(() => undefined)
+    queryClient.invalidateQueries({ queryKey: ['projects'] }).catch(() => undefined)
+  }, [queryClient])
 
   const onCollabFileDeleted = useCallback(
     (payload: CollabFileDeletedPayload) => {
@@ -855,6 +886,9 @@ function WorkspaceWithHostedAuth() {
 
   const {
     collabState,
+    isLive,
+    canEdit,
+    saveLiveDocument,
     onEditorMount,
     applyAiContentToYjs,
     markSaved,
@@ -874,13 +908,40 @@ function WorkspaceWithHostedAuth() {
     onFileDeleted: onCollabFileDeleted,
     onDirtyStateChanged: onCollabDirtyStateChanged,
     onProjectActivityChanged,
+    onFoldersChanged: onCollabFoldersChanged,
+    onRoomUpdated: onCollabRoomUpdated,
+    onRoomDeleted: onCollabRoomDeleted,
     resolveCollaboratorName,
   })
+
+  // A live file is saved through the shared document: keep the cached text in step with the
+  // editor so it never counts as unsaved and is never sent through a REST save (which would
+  // reset the document for everyone).
+  const liveDraft = isLive && activeFile ? draftsByFileId[activeFile.id] : undefined
+  useEffect(() => {
+    if (!activeFile || liveDraft === undefined) {
+      return
+    }
+
+    if (liveDraft !== activeFile.content) {
+      upsertFileInCache({ ...activeFile, content: liveDraft })
+    }
+    setDraftsByFileId((previous) => {
+      if (!(activeFile.id in previous)) {
+        return previous
+      }
+      const next = { ...previous }
+      delete next[activeFile.id]
+      return next
+    })
+  }, [activeFile, liveDraft, upsertFileInCache])
+
+  const needsRestSave = localIsDirty && !isLive
 
   useEffect(() => {
     clearAutosaveTimeout()
 
-    if (!isAuthenticated || !activeFile || !localIsDirty || autosaveBlockedFileId === activeFile.id) {
+    if (!isAuthenticated || !activeFile || !needsRestSave || autosaveBlockedFileId === activeFile.id) {
       return
     }
 
@@ -899,7 +960,7 @@ function WorkspaceWithHostedAuth() {
     editorValue,
     autosaveBlockedFileId,
     isAuthenticated,
-    localIsDirty,
+    needsRestSave,
     previewState.isActive,
     saveFileMutation.isPending,
     triggerSave,
@@ -1191,7 +1252,17 @@ function WorkspaceWithHostedAuth() {
 
       event.preventDefault()
 
-      if (!activeFile || !localIsDirty || saveFileMutation.isPending) {
+      if (activeFile && isLive) {
+        // Live edits are already shared; this writes the current text to the database now.
+        void saveLiveDocument().then((saved) => {
+          if (saved) {
+            success('Saved')
+          }
+        })
+        return
+      }
+
+      if (!activeFile || !needsRestSave || saveFileMutation.isPending) {
         return
       }
 
@@ -1211,9 +1282,12 @@ function WorkspaceWithHostedAuth() {
     activeFile,
     editorValue,
     isAuthenticated,
-    localIsDirty,
+    isLive,
+    needsRestSave,
     previewState.isActive,
     saveFileMutation.isPending,
+    saveLiveDocument,
+    success,
     triggerSave,
   ])
 
@@ -1505,7 +1579,9 @@ function WorkspaceWithHostedAuth() {
       })
       setAutosaveBlockedFileId(activeFileId)
 
-      const saveResult = await queueSaveNow(activeFileId, applied.content)
+      const saveResult = isLive
+        ? await saveLiveDocument().then(() => ({ ok: true as const, errorMessage: '' }))
+        : await queueSaveNow(activeFileId, applied.content)
       if (!saveResult.ok) {
         toast(`Applied in editor but failed to save: ${saveResult.errorMessage}`, 'error')
         return
@@ -1519,7 +1595,7 @@ function WorkspaceWithHostedAuth() {
     } finally {
       setEditorAiActionPending(false)
     }
-  }, [activeFileId, aiResponseByFileId, applyAiContentToYjs, queueSaveNow, toast])
+  }, [activeFileId, aiResponseByFileId, applyAiContentToYjs, isLive, queueSaveNow, saveLiveDocument, toast])
 
   if (isLoading && isAuthenticated) {
     return <WorkspaceSkeleton />
@@ -1836,7 +1912,8 @@ function WorkspaceWithHostedAuth() {
                       file={activeFile}
                       initialValue={editorValue}
                       instanceNonce={editorInstanceNonce}
-                      isDirty={isDirty}
+                      isDirty={isDirty && !isLive}
+                      readOnly={!canEdit || collabState.connectionState === 'connecting'}
                       saveError={saveError}
                       collabState={collabState}
                       aiResponse={currentFileAiResponse}

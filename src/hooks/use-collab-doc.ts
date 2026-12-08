@@ -8,6 +8,7 @@ import {
   CollabClient,
   type CollabDocCursorPayload,
   type CollabProjectActivityPayload,
+  type RoomRole,
 } from '../lib/collab-client'
 import type {CollabDocRewindResult, CollabDocRewindEdge, CollabDocSnapshotPreview, CollabDocTimelineEntry, CollabDocDirtyStatePayload, CollabFileCreatedPayload, CollabFileDeletedPayload, CollabFileUpdatedPayload, WatchProjectCallbacks} from '../lib/collab-client';
 import { getCollaboratorClassSuffix, getCollaboratorColor } from '../components/workspace/collab-colors'
@@ -15,6 +16,8 @@ import { getCollaboratorClassSuffix, getCollaboratorColor } from '../components/
 interface CollabDocState {
   connectionState: 'idle' | 'connecting' | 'synced' | 'disconnected' | 'error'
   message: string | null
+  /** The user's role in the room, once joined. */
+  role: RoomRole | null
 }
 
 interface CollabDocParams {
@@ -25,6 +28,9 @@ interface CollabDocParams {
   onFileDeleted?: (payload: CollabFileDeletedPayload) => void
   onDirtyStateChanged?: (payload: CollabDocDirtyStatePayload) => void
   onProjectActivityChanged?: (payload: CollabProjectActivityPayload) => void
+  onFoldersChanged?: () => void
+  onRoomUpdated?: WatchProjectCallbacks['onRoomUpdated']
+  onRoomDeleted?: WatchProjectCallbacks['onRoomDeleted']
   resolveCollaboratorName?: (subject: string) => string
 }
 
@@ -32,22 +38,6 @@ interface CollabDocModelBinding {
   editor: MonacoEditorTypes.IStandaloneCodeEditor | null
   model: MonacoEditorTypes.ITextModel | null
   monaco: typeof import('monaco-editor') | null
-}
-
-interface CollabDocTimelineState {
-  entries: CollabDocTimelineEntry[]
-  rewindEdges: CollabDocRewindEdge[]
-  headSequence: number
-  isLoading: boolean
-  error: string | null
-}
-
-interface CollabDocPreviewState {
-  isActive: boolean
-  sequence: number | null
-  headSequence: number | null
-  isLoading: boolean
-  error: string | null
 }
 
 interface CollabDocTimelineState {
@@ -90,6 +80,9 @@ export function useCollabDoc({
   onFileDeleted,
   onDirtyStateChanged,
   onProjectActivityChanged,
+  onFoldersChanged,
+  onRoomUpdated,
+  onRoomDeleted,
   resolveCollaboratorName,
 }: CollabDocParams) {
   const { getAccessToken } = useAuth()
@@ -117,10 +110,13 @@ export function useCollabDoc({
   const lastCursorSentAtRef = useRef(0)
   const lastCursorSignatureRef = useRef('')
   const joinAttemptIdRef = useRef(0)
+  // Bumped when the server resets the open document: joins the file again.
+  const [docEpoch, setDocEpoch] = useState(0)
 
   const [state, setState] = useState<CollabDocState>({
     connectionState: 'idle',
     message: null,
+    role: null,
   })
   const [timelineState, setTimelineState] = useState<CollabDocTimelineState>({
     entries: [],
@@ -175,6 +171,7 @@ export function useCollabDoc({
         setState({
           connectionState: status.state,
           message: status.message ?? null,
+          role: status.role ?? null,
         })
       },
     })
@@ -355,7 +352,7 @@ export function useCollabDoc({
         cursorStylesByClassRef.current.set(styleKey, style)
       }
 
-      const displayLabel = resolveCollaboratorName?.(entry.subject) ?? 'Collaborator'
+      const displayLabel = entry.displayName || resolveCollaboratorName?.(entry.subject) || 'Collaborator'
       const widget = ensureRemoteCursorWidget(entry.socketId, displayLabel, color)
       widget.setLabel(displayLabel)
       widget.update(entry.lineNumber, entry.column)
@@ -380,7 +377,7 @@ export function useCollabDoc({
         ),
         options: {
           inlineClassName: selectionClassName,
-          hoverMessage: { value: entry.subject },
+          hoverMessage: { value: displayLabel },
         },
       }]
     })
@@ -398,16 +395,11 @@ export function useCollabDoc({
       onFileDeleted,
       onDirtyStateChanged,
       onProjectActivityChanged,
+      onFoldersChanged,
+      onRoomUpdated,
+      onRoomDeleted,
+      // Awareness removes cursors that stop being renewed, so entries need no timeout here.
       onDocCursorChanged: (payload) => {
-        const now = Date.now()
-        const staleAfterMs = 10_000
-
-        remoteCursorEntriesRef.current.forEach((entry, key) => {
-          if (now - Date.parse(entry.updatedAt) > staleAfterMs) {
-            remoteCursorEntriesRef.current.delete(key)
-          }
-        })
-
         if (payload.cleared) {
           remoteCursorEntriesRef.current.delete(payload.socketId)
         } else {
@@ -417,7 +409,7 @@ export function useCollabDoc({
         applyRemoteCursorDecorations()
       },
     }
-  }, [applyRemoteCursorDecorations, onDirtyStateChanged, onFileCreated, onFileDeleted, onFileUpdated, onProjectActivityChanged])
+  }, [applyRemoteCursorDecorations, onDirtyStateChanged, onFileCreated, onFileDeleted, onFileUpdated, onFoldersChanged, onProjectActivityChanged, onRoomDeleted, onRoomUpdated])
 
   useEffect(() => {
     if (projectWatchDestroyRef.current) {
@@ -779,10 +771,11 @@ export function useCollabDoc({
 
       clearRemoteCursorVisuals()
 
-      setState({
+      setState((previous) => ({
         connectionState: 'idle',
         message: null,
-      })
+        role: previous.role,
+      }))
       return
     }
 
@@ -801,7 +794,13 @@ export function useCollabDoc({
     }
 
     void collabClient
-      .joinDocument(projectId, fileId)
+      .joinDocument(projectId, fileId, {
+        onReset: () => {
+          if (!cancelled && joinAttemptIdRef.current === joinAttemptId) {
+            setDocEpoch((previous) => previous + 1)
+          }
+        },
+      })
       .then(async (session) => {
         if (cancelled || joinAttemptIdRef.current !== joinAttemptId) {
           session.destroy()
@@ -826,13 +825,14 @@ export function useCollabDoc({
           return
         }
 
-        setState({
+        setState((previous) => ({
           connectionState: 'error',
           message:
             error instanceof Error
               ? error.message
               : 'Could not join collaboration session',
-        })
+          role: previous.role,
+        }))
         sessionStateRef.current = null
       })
 
@@ -854,7 +854,7 @@ export function useCollabDoc({
         destroyBinding()
       }
     }
-  }, [bindEditorToLiveDoc, clearRemoteCursorVisuals, collabClient, destroyBinding, fileId, projectId])
+  }, [bindEditorToLiveDoc, clearRemoteCursorVisuals, collabClient, destroyBinding, docEpoch, fileId, projectId])
 
   useEffect(() => {
     const model = bindingTargets.model
@@ -1045,8 +1045,21 @@ export function useCollabDoc({
   }
 
 
+  // Live: edits go through the shared Y.Doc (saved by the server), not through REST saves.
+  const isLive = state.connectionState === 'synced' || state.connectionState === 'disconnected'
+  const canEdit = state.role !== 'viewer'
+
   return {
     collabState: state,
+    isLive,
+    canEdit,
+    /** Writes the live text of the open file to the database now. */
+    saveLiveDocument: async () => {
+      if (!fileId) {
+        return false
+      }
+      return collabClient.saveDocument(fileId)
+    },
     onEditorMount,
     timelineState,
     previewState,
