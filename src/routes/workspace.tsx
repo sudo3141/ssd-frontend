@@ -1580,7 +1580,7 @@ function WorkspaceWithHostedAuth() {
                       Command Deck
                     </span>
                     <h1 className="m-0 truncate text-sm font-extrabold leading-none text-[var(--sea-ink)]">
-                      {selectedProject ? selectedProject.name : 'iTECify IDE'}
+                      {selectedProject ? selectedProject.name : 'CodeRoom IDE'}
                     </h1>
                   </div>
                 </div>

@@ -1,4 +1,4 @@
-# iTECify: Comprehensive App Structure & UI/UX Document
+# CodeRoom: Comprehensive App Structure & UI/UX Document
 
 ## 1. Global Design Language & Specifications
 * **Visual Theme:** Multi-theme system. The app ships with several predefined themes (e.g., Lagoon Dark, Dracula, One Dark, Neutral Gray, Lagoon Light). A **Theme Drawer** in the bottom drawer section allows users to switch between themes. The default on first visit is a dark theme.
@@ -9,7 +9,7 @@
 * **Corners:** All drawers, panels, modals, and tabs use slightly curved corners (~4–6px border-radius). Not fully rounded, not fully sharp.
 * **Typography:** UI text uses `Manrope` (sans-serif). Code editor and terminal use `JetBrains Mono` (monospace), loaded via Google Fonts. Ligatures enabled by default.
 * **Iconography:** Icon set chosen for clarity and aesthetic fit with the IDE context — may use `lucide-react`, Phosphor Icons, or similar. Icons should be outlined/thin-stroke style, consistent across the entire app.
-* **Logo:** Text wordmark ("iTECify") for now. A graphic logo will be added later.
+* **Logo:** Text wordmark ("CodeRoom") for now. A graphic logo will be added later.
 
 ---
 
@@ -97,7 +97,7 @@ This is the primary interaction zone. It dynamically resizes based on which side
   * **Drag and drop** to move files between folders.
 * **Search (Emphasize This):** 
   * A prominent **filter/search bar** at the top of the file explorer for filtering the tree in real-time.
-  * A **global quick-open** shorctut (`Ctrl+P`) opens a floating search modal — fuzzy-matching file names across the entire project. This should feel fast, polished, and premium (think VS Code's Quick Open but with the iTECify aesthetic). Show file path breadcrumbs, recent files, and instant preview on hover.
+  * A **global quick-open** shorctut (`Ctrl+P`) opens a floating search modal — fuzzy-matching file names across the entire project. This should feel fast, polished, and premium (think VS Code's Quick Open but with the CodeRoom aesthetic). Show file path breadcrumbs, recent files, and instant preview on hover.
 
 ### 5.4 Right Sidebar (AI & History)
 * **Trigger:** Toggled via icons on the far-right edge of the screen. Slides in, pushing the Central Viewport to the left. Also toggleable via keyboard shortcut.
@@ -249,7 +249,7 @@ IDE-level keyboard shortcuts are supported:
 ## 11. Branding & Visual Identity
 
 * **Primary brand color:** `--lagoon` (#4fb8b2 / teal) remains the primary accent color.
-* **Logo:** Text wordmark ("iTECify") for now. A graphic logo will be added later.
+* **Logo:** Text wordmark ("CodeRoom") for now. A graphic logo will be added later.
 * **Favicon:** Custom favicon (design to be determined later).
 
 ---

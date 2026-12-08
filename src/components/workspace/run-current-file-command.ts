@@ -60,14 +60,14 @@ export function buildRunCurrentFileCommand(path: string): RunCurrentFileCommandR
   if (extension === 'c') {
     return {
       ok: true,
-      command: `(tmp_dir="$(mktemp -d ./.itec-run-XXXXXX)" && tmp_bin="$tmp_dir/itec-run-bin" && gcc ${quotedPath} -o "$tmp_bin" && "$tmp_bin"; status=$?; printf '\\n'; rm -rf "$tmp_dir"; exit $status)`,
+      command: `(tmp_dir="$(mktemp -d ./.coderoom-run-XXXXXX)" && tmp_bin="$tmp_dir/coderoom-run-bin" && gcc ${quotedPath} -o "$tmp_bin" && "$tmp_bin"; status=$?; printf '\\n'; rm -rf "$tmp_dir"; exit $status)`,
     }
   }
 
   if (extension === 'cpp' || extension === 'cc' || extension === 'cxx') {
     return {
       ok: true,
-      command: `(tmp_dir="$(mktemp -d ./.itec-run-XXXXXX)" && tmp_bin="$tmp_dir/itec-run-bin" && g++ ${quotedPath} -o "$tmp_bin" && "$tmp_bin"; status=$?; printf '\\n'; rm -rf "$tmp_dir"; exit $status)`,
+      command: `(tmp_dir="$(mktemp -d ./.coderoom-run-XXXXXX)" && tmp_bin="$tmp_dir/coderoom-run-bin" && g++ ${quotedPath} -o "$tmp_bin" && "$tmp_bin"; status=$?; printf '\\n'; rm -rf "$tmp_dir"; exit $status)`,
     }
   }
 
