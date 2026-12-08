@@ -7,7 +7,7 @@ export function getMonacoThemeForPreset(preset: ThemePresetId) {
     return 'vs'
   }
 
-  return `itec-${preset}`
+  return `coderoom-${preset}`
 }
 
 function defineOneMonacoTheme(monaco: typeof import('monaco-editor'), preset: ThemePresetId) {
@@ -22,7 +22,7 @@ function defineOneMonacoTheme(monaco: typeof import('monaco-editor'), preset: Th
 
   switch (preset) {
     case 'dark':
-      monaco.editor.defineTheme('itec-dark', {
+      monaco.editor.defineTheme('coderoom-dark', {
         base: 'vs-dark',
         inherit: true,
         rules: [
@@ -44,7 +44,7 @@ function defineOneMonacoTheme(monaco: typeof import('monaco-editor'), preset: Th
       })
       break
     case 'dracula':
-      monaco.editor.defineTheme('itec-dracula', {
+      monaco.editor.defineTheme('coderoom-dracula', {
         base: 'vs-dark',
         inherit: true,
         rules: [
@@ -66,7 +66,7 @@ function defineOneMonacoTheme(monaco: typeof import('monaco-editor'), preset: Th
       })
       break
     case 'nord':
-      monaco.editor.defineTheme('itec-nord', {
+      monaco.editor.defineTheme('coderoom-nord', {
         base: 'vs-dark',
         inherit: true,
         rules: [
@@ -88,7 +88,7 @@ function defineOneMonacoTheme(monaco: typeof import('monaco-editor'), preset: Th
       })
       break
     case 'midnight':
-      monaco.editor.defineTheme('itec-midnight', {
+      monaco.editor.defineTheme('coderoom-midnight', {
         base: 'vs-dark',
         inherit: true,
         rules: [
@@ -110,7 +110,7 @@ function defineOneMonacoTheme(monaco: typeof import('monaco-editor'), preset: Th
       })
       break
     case 'solarized':
-      monaco.editor.defineTheme('itec-solarized', {
+      monaco.editor.defineTheme('coderoom-solarized', {
         base: 'vs',
         inherit: true,
         rules: [

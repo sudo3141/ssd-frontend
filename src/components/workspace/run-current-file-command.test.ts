@@ -27,12 +27,12 @@ describe('buildRunCurrentFileCommand', () => {
   it('builds compile and run command for c and cpp', () => {
     expect(buildRunCurrentFileCommand('src/hello.c')).toEqual({
       ok: true,
-      command: "(tmp_dir=\"$(mktemp -d ./.itec-run-XXXXXX)\" && tmp_bin=\"$tmp_dir/itec-run-bin\" && gcc 'src/hello.c' -o \"$tmp_bin\" && \"$tmp_bin\"; status=$?; printf '\\n'; rm -rf \"$tmp_dir\"; exit $status)",
+      command: "(tmp_dir=\"$(mktemp -d ./.coderoom-run-XXXXXX)\" && tmp_bin=\"$tmp_dir/coderoom-run-bin\" && gcc 'src/hello.c' -o \"$tmp_bin\" && \"$tmp_bin\"; status=$?; printf '\\n'; rm -rf \"$tmp_dir\"; exit $status)",
     })
 
     expect(buildRunCurrentFileCommand('src/hello.cpp')).toEqual({
       ok: true,
-      command: "(tmp_dir=\"$(mktemp -d ./.itec-run-XXXXXX)\" && tmp_bin=\"$tmp_dir/itec-run-bin\" && g++ 'src/hello.cpp' -o \"$tmp_bin\" && \"$tmp_bin\"; status=$?; printf '\\n'; rm -rf \"$tmp_dir\"; exit $status)",
+      command: "(tmp_dir=\"$(mktemp -d ./.coderoom-run-XXXXXX)\" && tmp_bin=\"$tmp_dir/coderoom-run-bin\" && g++ 'src/hello.cpp' -o \"$tmp_bin\" && \"$tmp_bin\"; status=$?; printf '\\n'; rm -rf \"$tmp_dir\"; exit $status)",
     })
   })
 

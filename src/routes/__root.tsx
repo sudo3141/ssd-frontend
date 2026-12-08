@@ -37,7 +37,7 @@ export const Route = createRootRouteWithContext<MyRouterContext>()({
         content: 'width=device-width, initial-scale=1',
       },
       {
-        title: 'iTECify - Collaborative Coding Workspace',
+        title: 'CodeRoom - Collaborative Coding Workspace',
       },
     ],
     links: [

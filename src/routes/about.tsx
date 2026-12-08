@@ -14,7 +14,7 @@ function About() {
         </h1>
         <div className="max-w-3xl space-y-4 text-base leading-8 text-[var(--sea-ink-soft)]">
           <p className="m-0">
-            iTECify brings projects, editor access, and account controls into one
+            CodeRoom brings projects, editor access, and account controls into one
             consistent flow so teams spend less time navigating and more time shipping.
           </p>
           <p className="m-0">
