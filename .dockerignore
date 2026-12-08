@@ -1,6 +1,8 @@
 node_modules/
-.angular/
 dist/
+.output/
+.tanstack/
+.nitro/
 .git/
 .github/
 .idea/
@@ -11,3 +13,6 @@ Dockerfile
 .dockerignore
 README.md
 *.log
+.env
+.env.*
+!.env.example

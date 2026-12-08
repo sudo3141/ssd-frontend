@@ -12,7 +12,7 @@ env:
   DEPLOY_DIR: /opt/docker/coderoom/ssd-frontend
 
 jobs:
-  # Runs on every push and PR: the app must build.
+  # Runs on every push and PR: tests must pass and the app must build.
   build:
     runs-on: ubuntu-latest
     permissions:
@@ -22,9 +22,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: yarn
-      - run: yarn install --frozen-lockfile
-      - run: yarn build --configuration=production
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
 
   # Only on main: build the Docker image and push it to GitHub Container Registry.
   image:

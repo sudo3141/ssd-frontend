@@ -1,4 +1,4 @@
-# CodeRoom – Frontend (Angular served by Nginx)
+# CodeRoom – Frontend (React + TanStack Start SPA served by Nginx)
 #
 # Server location: /opt/docker/coderoom/ssd-frontend/docker-compose.yml (copied here by CI)
 # Needs (once per machine):  docker network create coderoom-web
