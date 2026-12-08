@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../auth/AuthProvider'
 import {
   CollabClient,
   type CollabTerminalAccessDecisionPayload,
@@ -8,7 +8,6 @@ import {
   type CollabTerminalOutputPayload,
   type CollabTerminalStatePayload,
 } from '../lib/collab-client'
-import { auth0Config } from '../lib/auth0-config'
 
 type AccessRequestStatus = 'idle' | 'pending' | 'approved' | 'rejected' | 'revoked'
 
@@ -38,7 +37,7 @@ function appendOutput(
 }
 
 export function useCollabTerminal({ projectId }: UseCollabTerminalParams) {
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessToken } = useAuth()
   const watchDestroyRef = useRef<(() => void) | null>(null)
 
   const [connectionState, setConnectionState] = useState<'idle' | 'connecting' | 'synced' | 'disconnected' | 'error'>('idle')
@@ -53,18 +52,14 @@ export function useCollabTerminal({ projectId }: UseCollabTerminalParams) {
   const collabClient = useMemo(() => {
     return new CollabClient({
       getToken: async () => {
-        return getAccessTokenSilently({
-          authorizationParams: {
-            audience: auth0Config.audience,
-          },
-        }).catch(() => null)
+        return getAccessToken().catch(() => null)
       },
       onStatus: (status) => {
         setConnectionState(status.state)
         setMessage(status.message ?? null)
       },
     })
-  }, [getAccessTokenSilently])
+  }, [getAccessToken])
 
   const syncCurrentSubject = () => {
     const next = collabClient.getCurrentSubject()

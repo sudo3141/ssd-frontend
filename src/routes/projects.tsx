@@ -1,4 +1,4 @@
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../auth/AuthProvider'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { ArrowUpRight, FolderOpenDot, Github, LayoutPanelTop, Plus, Upload, X } from 'lucide-react'
@@ -47,7 +47,7 @@ function formatRelativeTime(value: string) {
 
 function ProjectsPage() {
   const navigate = useNavigate()
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessToken } = useAuth()
   const queryClient = useQueryClient()
 
   const [projectName, setProjectName] = useState('')
@@ -64,14 +64,14 @@ function ProjectsPage() {
   const projectsQuery = useQuery({
     queryKey: ['projects'],
     queryFn: async () => {
-      const token = await getAccessTokenSilently().catch(() => null)
+      const token = await getAccessToken().catch(() => null)
       return listProjects(token)
     },
   })
 
   const createProjectMutation = useMutation({
     mutationFn: async (name: string) => {
-      const token = await getAccessTokenSilently().catch(() => null)
+      const token = await getAccessToken().catch(() => null)
       return createProject(name, token)
     },
     onSuccess: async (project) => {
@@ -89,7 +89,7 @@ function ProjectsPage() {
 
   const importGithubMutation = useMutation({
     mutationFn: async (input: { repositoryUrl: string; projectName: string }) => {
-      const token = await getAccessTokenSilently().catch(() => null)
+      const token = await getAccessToken().catch(() => null)
       const createdProject = await createProject(input.projectName, token)
       let imported
 
@@ -135,7 +135,7 @@ function ProjectsPage() {
       projectName: string
       files: Array<{ path: string; content: string }>
     }) => {
-      const token = await getAccessTokenSilently().catch(() => null)
+      const token = await getAccessToken().catch(() => null)
       const createdProject = await createProject(input.projectName, token)
       let imported
 

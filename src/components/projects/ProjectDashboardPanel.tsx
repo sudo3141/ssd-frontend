@@ -1,4 +1,4 @@
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../../auth/AuthProvider'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import {
@@ -12,7 +12,6 @@ import {
   Users,
 } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
-import { auth0Config } from '../../lib/auth0-config'
 import {
   createProjectInvite,
   deleteProject,
@@ -77,16 +76,12 @@ export default function ProjectDashboardPanel({
 }: ProjectDashboardPanelProps) {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessToken } = useAuth()
   const { success, error: toastError, toast } = useToast()
   const [nextTitle, setNextTitle] = useState('')
 
   async function getApiAccessToken() {
-    return getAccessTokenSilently({
-      authorizationParams: {
-        audience: auth0Config.audience,
-      },
-    }).catch(() => null)
+    return getAccessToken().catch(() => null)
   }
 
   const dashboardQuery = useQuery({

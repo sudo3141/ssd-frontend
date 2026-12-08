@@ -39,7 +39,7 @@ function ProfileSettingsRoute() {
             <ShieldCheck size={15} /> Security
           </p>
           <p className="m-0 mt-2 text-xs text-[var(--sea-ink-soft)]">
-            Account authentication and session policies are enforced through Auth0 and your organization setup.
+            Account authentication uses CodeRoom accounts with short-lived access tokens and rotating refresh sessions.
           </p>
         </section>
       </ProfilePageFrame>

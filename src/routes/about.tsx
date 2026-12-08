@@ -22,7 +22,7 @@ function About() {
             and a profile-driven command center for theme and account operations.
           </p>
           <p className="m-0">
-            Authentication is powered by hosted Auth0 and always returns users to Projects,
+            Authentication uses CodeRoom accounts and always returns users to Projects,
             where they can choose exactly what to open next.
           </p>
         </div>

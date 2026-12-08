@@ -1,10 +1,9 @@
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../auth/AuthProvider'
 import { useQuery } from '@tanstack/react-query'
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import ProtectedRoute from '../auth/ProtectedRoute'
 import ProjectDashboardPanel from '../components/projects/ProjectDashboardPanel'
-import { auth0Config } from '../lib/auth0-config'
 import { listProjects } from '../services/projects-api'
 
 export const Route = createFileRoute('/dashboard')({
@@ -22,16 +21,12 @@ export const Route = createFileRoute('/dashboard')({
 function DashboardRoute() {
   const navigate = useNavigate()
   const search = Route.useSearch()
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessToken } = useAuth()
 
   const projectsQuery = useQuery({
     queryKey: ['dashboard-projects'],
     queryFn: async () => {
-      const token = await getAccessTokenSilently({
-        authorizationParams: {
-          audience: auth0Config.audience,
-        },
-      }).catch(() => null)
+      const token = await getAccessToken().catch(() => null)
 
       if (!token) {
         return []

@@ -333,7 +333,7 @@ export class CollabClient {
     this.onStatus?.({ state: 'connecting' })
     const token = await this.getToken()
 
-    const socket = io(apiConfig.baseUrl, {
+    const socket = io(apiConfig.baseUrl || undefined, {
       transports: ['websocket'],
       autoConnect: false,
       auth: token

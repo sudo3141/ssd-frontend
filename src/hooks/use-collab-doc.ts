@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../auth/AuthProvider'
 import type { editor as MonacoEditorTypes } from 'monaco-editor'
 import type { Doc as YDoc } from 'yjs'
 import type { StructuredDiffHunk } from '../services/ai-api'
@@ -10,7 +10,6 @@ import {
   type CollabProjectActivityPayload,
 } from '../lib/collab-client'
 import type {CollabDocRewindResult, CollabDocRewindEdge, CollabDocSnapshotPreview, CollabDocTimelineEntry, CollabDocDirtyStatePayload, CollabFileCreatedPayload, CollabFileDeletedPayload, CollabFileUpdatedPayload, WatchProjectCallbacks} from '../lib/collab-client';
-import { auth0Config } from '../lib/auth0-config'
 import { getCollaboratorClassSuffix, getCollaboratorColor } from '../components/workspace/collab-colors'
 
 interface CollabDocState {
@@ -93,7 +92,7 @@ export function useCollabDoc({
   onProjectActivityChanged,
   resolveCollaboratorName,
 }: CollabDocParams) {
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessToken } = useAuth()
   const [bindingTargets, setBindingTargets] = useState<CollabDocModelBinding>({
     editor: null,
     model: null,
@@ -170,11 +169,7 @@ export function useCollabDoc({
   const collabClient = useMemo(() => {
     return new CollabClient({
       getToken: async () => {
-        return getAccessTokenSilently({
-          authorizationParams: {
-            audience: auth0Config.audience,
-          },
-        }).catch(() => null)
+        return getAccessToken().catch(() => null)
       },
       onStatus: (status) => {
         setState({
@@ -183,7 +178,7 @@ export function useCollabDoc({
         })
       },
     })
-  }, [getAccessTokenSilently])
+  }, [getAccessToken])
 
   useEffect(() => {
     bindingTargetsRef.current = bindingTargets

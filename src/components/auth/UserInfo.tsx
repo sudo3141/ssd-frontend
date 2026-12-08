@@ -1,6 +1,5 @@
-import { useAuth0 } from '@auth0/auth0-react'
-import { Link } from '@tanstack/react-router'
-import { useAuthRuntime } from '../../auth/AuthProvider'
+import { Link, useNavigate } from '@tanstack/react-router'
+import { useAuth } from '../../auth/AuthProvider'
 import { getUserRoles } from '../../lib/auth-claims'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { Settings, Palette, User, LogOut, ChevronDown } from 'lucide-react'
@@ -11,14 +10,15 @@ interface UserInfoProps {
   onLogout?: () => void
 }
 
-function AuthenticatedUserInfo({ compact = false, onLogout }: UserInfoProps) {
-  const { isAuthenticated, isLoading, user, logout } = useAuth0()
+export default function UserInfo({ compact = false, onLogout }: UserInfoProps) {
+  const { isAuthenticated, isLoading, user, logout } = useAuth()
+  const navigate = useNavigate()
 
   if (isLoading || !isAuthenticated || !user) {
     return null
   }
 
-  const displayName = user.name || user.nickname || user.email || 'User'
+  const displayName = user.displayName || user.email || 'User'
   const email = user.email || ''
   const roles = getUserRoles(user)
 
@@ -26,7 +26,7 @@ function AuthenticatedUserInfo({ compact = false, onLogout }: UserInfoProps) {
     if (onLogout) {
       onLogout()
     } else {
-      logout({ logoutParams: { returnTo: window.location.origin } })
+      void logout().then(() => navigate({ to: '/' }))
     }
   }
 
@@ -37,9 +37,9 @@ function AuthenticatedUserInfo({ compact = false, onLogout }: UserInfoProps) {
           "flex items-center gap-2 p-1 pr-2 rounded-full border border-[var(--line)] bg-[rgba(255,255,255,0.05)] hover:bg-[rgba(0,0,0,0.05)] transition-all outline-none",
           compact ? "h-8" : "h-10"
         )}>
-          {user.picture ? (
+          {user.avatarUrl ? (
             <img
-              src={user.picture}
+              src={user.avatarUrl}
               alt={displayName}
               className={cn("rounded-full object-cover", compact ? "h-6 w-6" : "h-8 w-8")}
               referrerPolicy="no-referrer"
@@ -121,14 +121,4 @@ function AuthenticatedUserInfo({ compact = false, onLogout }: UserInfoProps) {
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   )
-}
-
-export default function UserInfo(props: UserInfoProps) {
-  const { isConfigured } = useAuthRuntime()
-
-  if (!isConfigured) {
-    return null
-  }
-
-  return <AuthenticatedUserInfo {...props} />
 }

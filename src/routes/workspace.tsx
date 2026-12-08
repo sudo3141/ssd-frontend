@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../auth/AuthProvider'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   ArrowLeft,
@@ -16,8 +16,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels'
 import { motion } from 'framer-motion'
-import { useAuthRuntime } from '../auth/AuthProvider'
-import AuthSetupNotice from '../components/auth/AuthSetupNotice'
 import FileTabs from '../components/workspace/FileTabs'
 import FilesSidebar from '../components/workspace/FilesSidebar'
 import EditorPane from '../components/workspace/EditorPane'
@@ -34,7 +32,6 @@ import { useToast } from '../components/ToastProvider'
 import { getWorkspaceShortcut } from '../components/workspace/workspace-shortcuts'
 import WorkspaceAuthOverlay from '../components/workspace/WorkspaceAuthOverlay'
 import type {AuthTab} from '../components/workspace/WorkspaceAuthOverlay';
-import { auth0Config } from '../lib/auth0-config'
 import {
   createFolder,
   createProjectInvite,
@@ -124,23 +121,17 @@ function WorkspaceWithHostedAuth() {
   const search = Route.useSearch()
   const { toast, success, error: toastError } = useToast()
   const {
-    getAccessTokenSilently,
+    getAccessToken,
     isAuthenticated,
     isLoading,
-    loginWithRedirect,
     logout,
     user,
-    error,
-  } = useAuth0()
+  } = useAuth()
   const queryClient = useQueryClient()
   const isLocked = !isAuthenticated
 
   async function getApiAccessToken() {
-    return getAccessTokenSilently({
-      authorizationParams: {
-        audience: auth0Config.audience,
-      },
-    }).catch(() => null)
+    return getAccessToken().catch(() => null)
   }
 
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null)
@@ -161,8 +152,6 @@ function WorkspaceWithHostedAuth() {
   const [isQuickOpenVisible, setIsQuickOpenVisible] = useState(false)
   const [authPanelOpen, setAuthPanelOpen] = useState(true)
   const [authTab, setAuthTab] = useState<AuthTab>('login')
-  const [authActionPending, setAuthActionPending] = useState(false)
-  const [authError, setAuthError] = useState<string | null>(null)
   const [bottomDrawerTab, setBottomDrawerTab] = useState<DrawerTab | null>(null)
   const [timelineRewindPending, setTimelineRewindPending] = useState(false)
   const [timelineReturnSequence, setTimelineReturnSequence] = useState<
@@ -180,38 +169,6 @@ function WorkspaceWithHostedAuth() {
   const autosaveTimeoutRef = useRef<number | null>(null)
   const leftPanelRef = usePanelRef()
   const rightPanelRef = usePanelRef()
-
-  const authRuntimeError = error
-    ? 'Authentication failed. Please try again.'
-    : null
-
-  const startHostedAuth = async (
-    mode: AuthTab,
-    connection?: 'google-oauth2' | 'github',
-  ) => {
-    setAuthError(null)
-    setAuthActionPending(true)
-
-    try {
-      await loginWithRedirect({
-        appState: {
-          returnTo: window.location.pathname + window.location.search,
-        },
-        authorizationParams: {
-          redirect_uri: auth0Config.redirectUri,
-          screen_hint: mode === 'register' ? 'signup' : undefined,
-          connection,
-        },
-      })
-    } catch (caughtError) {
-      const message =
-        caughtError instanceof Error
-          ? caughtError.message
-          : 'Could not start login flow.'
-      setAuthError(message)
-      setAuthActionPending(false)
-    }
-  }
 
   const projectsQuery = useQuery({
     queryKey: ['workspace', 'projects', isAuthenticated],
@@ -279,7 +236,7 @@ function WorkspaceWithHostedAuth() {
 
       const email = user?.email?.trim() || undefined
       const fallbackFromEmail = email?.split('@')[0]?.trim() || undefined
-      const displayName = user?.name?.trim() || user?.nickname?.trim() || fallbackFromEmail
+      const displayName = user?.displayName?.trim() || fallbackFromEmail
       if (!displayName) {
         return { updated: false }
       }
@@ -851,7 +808,7 @@ function WorkspaceWithHostedAuth() {
 
   const collabMembers = useMemo(() => {
     const apiMembers = projectMembersQuery.data ?? []
-    const currentSubject = user?.sub ?? null
+    const currentSubject = user?.id ?? null
 
     const mapped = apiMembers.map((member) => {
       const isYou = currentSubject !== null && member.subject === currentSubject
@@ -1011,8 +968,7 @@ function WorkspaceWithHostedAuth() {
     isAuthenticated,
     profileSnapshotMutation,
     user?.email,
-    user?.name,
-    user?.nickname,
+    user?.displayName,
   ])
 
   useEffect(() => {
@@ -1260,13 +1216,6 @@ function WorkspaceWithHostedAuth() {
     saveFileMutation.isPending,
     triggerSave,
   ])
-
-  useEffect(() => {
-    if (isAuthenticated) {
-      setAuthActionPending(false)
-      setAuthError(null)
-    }
-  }, [isAuthenticated])
 
   useEffect(() => {
     if (!isLeftSidebarCollapsed) {
@@ -1733,9 +1682,7 @@ function WorkspaceWithHostedAuth() {
                 <div className="w-[1px] h-4 bg-[var(--line)]" />
                 <ProfileButton
                   onLogout={() => {
-                    void logout({
-                      logoutParams: { returnTo: window.location.origin },
-                    })
+                    void logout().then(() => navigate({ to: '/' }))
                   }}
                 />
               </div>
@@ -2102,22 +2049,13 @@ function WorkspaceWithHostedAuth() {
           onOpenFile={openFileById}
         />
 
-        {isLocked ? (
+        {isLocked && !isLoading ? (
           <WorkspaceAuthOverlay
-            isLoading={isLoading || authActionPending}
             infoOpen={authPanelOpen}
             activeTab={authTab}
-            authError={authError}
-            runtimeError={authRuntimeError}
             onCloseInfo={() => setAuthPanelOpen(false)}
             onOpenInfo={() => setAuthPanelOpen(true)}
-            onChangeTab={(nextTab) => {
-              setAuthTab(nextTab)
-              setAuthError(null)
-            }}
-            onStartAuth={(mode, connection) => {
-              void startHostedAuth(mode, connection)
-            }}
+            onChangeTab={setAuthTab}
           />
         ) : null}
       </section>
@@ -2126,15 +2064,5 @@ function WorkspaceWithHostedAuth() {
 }
 
 export function WorkspaceView() {
-  const { isConfigured } = useAuthRuntime()
-
-  if (!isConfigured) {
-    return (
-      <main className="mx-auto w-full max-w-[1080px] px-4 py-12">
-        <AuthSetupNotice />
-      </main>
-    )
-  }
-
   return <WorkspaceWithHostedAuth />
 }

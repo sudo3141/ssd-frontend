@@ -1,9 +1,8 @@
 import { Link } from '@tanstack/react-router'
 import { ArrowDown, LogIn, Sparkles, UserPlus } from 'lucide-react'
-import { useAuth0 } from '@auth0/auth0-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useAuthRuntime } from '../../auth/AuthProvider'
+import { useAuth } from '../../auth/AuthProvider'
 import { InteractiveRobot } from '../ui/robot/InteractiveRobot'
 import { deriveLandingTimeline } from './landingTimeline'
 
@@ -11,7 +10,6 @@ type SectionKey = 'hero' | 'split' | 'auth'
 type LandingActionVariant = 'guest' | 'loading' | 'authenticated'
 
 interface LandingActionState {
-  isConfigured: boolean
   isLoading: boolean
   isAuthenticated: boolean
 }
@@ -59,10 +57,6 @@ export function shouldUnlockIntro(progress: number) {
 }
 
 export function resolveLandingActionVariant(state: LandingActionState): LandingActionVariant {
-  if (!state.isConfigured) {
-    return 'guest'
-  }
-
   if (state.isLoading) {
     return 'loading'
   }
@@ -119,10 +113,9 @@ function GuestActions({ isInteractive }: { isInteractive: boolean }) {
   )
 }
 
-function AuthenticatedActions({ isInteractive }: { isInteractive: boolean }) {
-  const { isAuthenticated, isLoading } = useAuth0()
+function LandingPrimaryActions({ isInteractive }: { isInteractive: boolean }) {
+  const { isAuthenticated, isLoading } = useAuth()
   const variant = resolveLandingActionVariant({
-    isConfigured: true,
     isLoading,
     isAuthenticated,
   })
@@ -158,16 +151,6 @@ function AuthenticatedActions({ isInteractive }: { isInteractive: boolean }) {
   }
 
   return <GuestActions isInteractive={isInteractive} />
-}
-
-function LandingPrimaryActions({ isInteractive }: { isInteractive: boolean }) {
-  const { isConfigured } = useAuthRuntime()
-
-  if (!isConfigured) {
-    return <GuestActions isInteractive={isInteractive} />
-  }
-
-  return <AuthenticatedActions isInteractive={isInteractive} />
 }
 
 export default function LandingRobotStory() {
@@ -533,7 +516,7 @@ export default function LandingRobotStory() {
                   <p className="m-0 text-[0.64rem] font-bold uppercase tracking-[0.12em] text-[var(--kicker)]">What works now</p>
                   <ul className="m-0 mt-2 list-disc space-y-1 pl-5 text-sm leading-6 text-[var(--sea-ink-soft)]">
                     <li>Projects hub and direct editor entry.</li>
-                    <li>Auth0 hosted authentication with safe return flow.</li>
+                    <li>Email and password accounts with secure, rotating sessions.</li>
                     <li>Shared workspace foundation for coding collaboration.</li>
                   </ul>
                 </div>

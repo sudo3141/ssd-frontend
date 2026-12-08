@@ -1,8 +1,7 @@
 import { createFileRoute, useNavigate } from '@tanstack/react-router'
-import { useAuth0 } from '@auth0/auth0-react'
+import { useAuth } from '../auth/AuthProvider'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import ProtectedRoute from '../auth/ProtectedRoute'
-import { auth0Config } from '../lib/auth0-config'
 import { acceptInvite, getInvitePreview } from '../services/projects-api'
 
 export const Route = createFileRoute('/invite/$token')({
@@ -11,18 +10,14 @@ export const Route = createFileRoute('/invite/$token')({
 
 function InviteRoute() {
   const { token } = Route.useParams()
-  const { getAccessTokenSilently } = useAuth0()
+  const { getAccessToken } = useAuth()
   const queryClient = useQueryClient()
   const navigate = useNavigate()
 
   const inviteQuery = useQuery({
     queryKey: ['invite-preview', token],
     queryFn: async () => {
-      const accessToken = await getAccessTokenSilently({
-        authorizationParams: {
-          audience: auth0Config.audience,
-        },
-      }).catch(() => null)
+      const accessToken = await getAccessToken().catch(() => null)
 
       return getInvitePreview(token, accessToken)
     },
@@ -30,11 +25,7 @@ function InviteRoute() {
 
   const acceptMutation = useMutation({
     mutationFn: async () => {
-      const accessToken = await getAccessTokenSilently({
-        authorizationParams: {
-          audience: auth0Config.audience,
-        },
-      }).catch(() => null)
+      const accessToken = await getAccessToken().catch(() => null)
 
       return acceptInvite(token, accessToken)
     },

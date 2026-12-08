@@ -1,20 +1,20 @@
-import { useAuth0 } from '@auth0/auth0-react'
-import { createFileRoute, Link } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { LogOut, UserRound } from 'lucide-react'
+import { useAuth } from '../auth/AuthProvider'
 import ProtectedRoute from '../auth/ProtectedRoute'
 import ProfilePageFrame from '../components/profile/ProfilePageFrame'
 import { getUserRoles } from '../lib/auth-claims'
-import { auth0Config } from '../lib/auth0-config'
 
 export const Route = createFileRoute('/profile/account')({
   component: ProfileAccountRoute,
 })
 
 function ProfileAccountRoute() {
-  const { user, logout } = useAuth0()
+  const { user, logout } = useAuth()
+  const navigate = useNavigate()
 
-  const displayName = user?.name || user?.nickname || user?.email || 'Authenticated user'
-  const displayEmail = user?.email || user?.sub || 'No email available'
+  const displayName = user?.displayName || user?.email || 'Authenticated user'
+  const displayEmail = user?.email || 'No email available'
   const roles = getUserRoles(user)
 
   return (
@@ -25,9 +25,9 @@ function ProfileAccountRoute() {
       >
         <section className="rounded-2xl border border-[var(--line)] bg-[var(--chip-bg)] p-5">
           <div className="flex flex-wrap items-start gap-4">
-            {user?.picture ? (
+            {user?.avatarUrl ? (
               <img
-                src={user.picture}
+                src={user.avatarUrl}
                 alt={displayName}
                 className="h-14 w-14 rounded-full border border-[var(--line)] object-cover"
                 referrerPolicy="no-referrer"
@@ -65,13 +65,9 @@ function ProfileAccountRoute() {
             </Link>
             <button
               type="button"
-              onClick={() =>
-                logout({
-                  logoutParams: {
-                    returnTo: auth0Config.logoutReturnTo,
-                  },
-                })
-              }
+              onClick={() => {
+                void logout().then(() => navigate({ to: '/' }))
+              }}
               className="inline-flex items-center gap-2 rounded-full border border-[rgba(203,89,89,0.35)] bg-[rgba(203,89,89,0.12)] px-4 py-2 text-sm font-semibold text-[var(--sea-ink)]"
             >
               <LogOut size={14} />

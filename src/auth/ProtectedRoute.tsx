@@ -1,9 +1,8 @@
-import { useAuth0 } from '@auth0/auth0-react'
-import { useEffect, useState, type ReactNode } from 'react'
-import { useAuthRuntime } from './AuthProvider'
-import AuthSetupNotice from '../components/auth/AuthSetupNotice'
-import { auth0Config } from '../lib/auth0-config'
+import { useNavigate } from '@tanstack/react-router'
+import { useEffect, type ReactNode } from 'react'
+import { useAuth } from './AuthProvider'
 import { getUserRoles, hasRequiredRoles } from '../lib/auth-claims'
+import { getCurrentReturnTo } from '../lib/return-to'
 
 interface ProtectedRouteProps {
   children: ReactNode
@@ -11,9 +10,12 @@ interface ProtectedRouteProps {
   match?: 'all' | 'any'
 }
 
+const panelClassName =
+  'rounded-2xl border border-[var(--line)] bg-[linear-gradient(165deg,var(--surface-strong),var(--surface))] p-6 text-sm text-[var(--sea-ink-soft)] shadow-[inset_0_1px_0_var(--inset-glint),0_22px_44px_rgba(30,90,72,0.1),0_6px_18px_rgba(23,58,64,0.08)] backdrop-blur-[4px]'
+
 function UnauthorizedMessage({ requiredRoles }: { requiredRoles: string[] }) {
   return (
-    <div className="rounded-2xl border border-[var(--line)] bg-[linear-gradient(165deg,var(--surface-strong),var(--surface))] p-6 text-sm text-[var(--sea-ink-soft)] shadow-[inset_0_1px_0_var(--inset-glint),0_22px_44px_rgba(30,90,72,0.1),0_6px_18px_rgba(23,58,64,0.08)] backdrop-blur-[4px]">
+    <div className={panelClassName}>
       You are signed in, but you do not have access to this page.
       {requiredRoles.length > 0 ? (
         <div className="mt-3 text-xs uppercase tracking-[0.12em] text-[var(--kicker)]">
@@ -24,71 +26,37 @@ function UnauthorizedMessage({ requiredRoles }: { requiredRoles: string[] }) {
   )
 }
 
-function ProtectedRouteContent({
+export default function ProtectedRoute({
   children,
   requiredRoles = [],
   match = 'all',
 }: ProtectedRouteProps) {
-  const { isAuthenticated, isLoading, loginWithRedirect, error, user } = useAuth0()
-  const [loginStarted, setLoginStarted] = useState(false)
+  const { isAuthenticated, isLoading, user } = useAuth()
+  const navigate = useNavigate()
 
   useEffect(() => {
-    if (isLoading || isAuthenticated || loginStarted) {
+    if (isLoading || isAuthenticated) {
       return
     }
 
-    setLoginStarted(true)
-
-    void loginWithRedirect({
-      appState: {
-        returnTo: '/projects',
-      },
-      authorizationParams: {
-        redirect_uri: auth0Config.redirectUri,
-        audience: auth0Config.audience,
-      },
+    void navigate({
+      to: '/auth',
+      search: { mode: 'login', redirect: getCurrentReturnTo('/projects') },
+      replace: true,
     })
-  }, [isAuthenticated, isLoading, loginStarted, loginWithRedirect])
+  }, [isAuthenticated, isLoading, navigate])
 
   if (isLoading) {
-    return (
-      <div className="rounded-2xl border border-[var(--line)] bg-[linear-gradient(165deg,var(--surface-strong),var(--surface))] p-6 text-sm text-[var(--sea-ink-soft)] shadow-[inset_0_1px_0_var(--inset-glint),0_22px_44px_rgba(30,90,72,0.1),0_6px_18px_rgba(23,58,64,0.08)] backdrop-blur-[4px]">
-        Checking your Auth0 session...
-      </div>
-    )
-  }
-
-  if (error) {
-    return (
-      <div className="rounded-2xl border border-[var(--line)] bg-[linear-gradient(165deg,var(--surface-strong),var(--surface))] p-6 text-sm text-[var(--sea-ink-soft)] shadow-[inset_0_1px_0_var(--inset-glint),0_22px_44px_rgba(30,90,72,0.1),0_6px_18px_rgba(23,58,64,0.08)] backdrop-blur-[4px]">
-        Auth0 returned an error: {error.message}
-      </div>
-    )
+    return <div className={panelClassName}>Checking your session...</div>
   }
 
   if (!isAuthenticated) {
-    return (
-      <div className="rounded-2xl border border-[var(--line)] bg-[linear-gradient(165deg,var(--surface-strong),var(--surface))] p-6 text-sm text-[var(--sea-ink-soft)] shadow-[inset_0_1px_0_var(--inset-glint),0_22px_44px_rgba(30,90,72,0.1),0_6px_18px_rgba(23,58,64,0.08)] backdrop-blur-[4px]">
-        Redirecting you to Auth0 login...
-      </div>
-    )
+    return <div className={panelClassName}>Redirecting you to the login page...</div>
   }
 
-  const userRoles = getUserRoles(user)
-
-  if (!hasRequiredRoles(userRoles, requiredRoles, match)) {
+  if (!hasRequiredRoles(getUserRoles(user), requiredRoles, match)) {
     return <UnauthorizedMessage requiredRoles={requiredRoles} />
   }
 
   return <>{children}</>
-}
-
-export default function ProtectedRoute(props: ProtectedRouteProps) {
-  const { isConfigured } = useAuthRuntime()
-
-  if (!isConfigured) {
-    return <AuthSetupNotice />
-  }
-
-  return <ProtectedRouteContent {...props} />
 }

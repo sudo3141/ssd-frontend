@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { sanitizeReturnToPath } from './auth0-config'
+import { sanitizeReturnToPath } from './return-to'
 
 describe('sanitizeReturnToPath', () => {
   it('returns safe local paths', () => {
@@ -16,5 +16,11 @@ describe('sanitizeReturnToPath', () => {
 
   it('rejects protocol-relative paths', () => {
     expect(sanitizeReturnToPath('//evil.example', '/workspace')).toBe('/workspace')
+  })
+})
+
+describe('sanitizeReturnToPath backslash variants', () => {
+  it('rejects paths browsers treat as another origin', () => {
+    expect(sanitizeReturnToPath('/\\evil.example', '/projects')).toBe('/projects')
   })
 })

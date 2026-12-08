@@ -1,32 +1,26 @@
 import { HelpCircle, X } from 'lucide-react'
 import AuthEntryCard from '../auth/AuthEntryCard'
+import type { AuthUser } from '../../auth/AuthProvider'
 
 export type AuthTab = 'login' | 'register'
 
 interface WorkspaceAuthOverlayProps {
-  isLoading: boolean
   infoOpen: boolean
   activeTab: AuthTab
-  authError: string | null
-  runtimeError: string | null
   onCloseInfo: () => void
   onOpenInfo: () => void
   onChangeTab: (nextTab: AuthTab) => void
-  onStartAuth: (mode: AuthTab, connection?: 'google-oauth2' | 'github') => void
+  onAuthenticated?: (user: AuthUser) => void
 }
 
 export default function WorkspaceAuthOverlay({
-  isLoading,
   infoOpen,
   activeTab,
-  authError,
-  runtimeError,
   onCloseInfo,
   onOpenInfo,
   onChangeTab,
-  onStartAuth,
+  onAuthenticated,
 }: WorkspaceAuthOverlayProps) {
-  const errorMessage = authError ?? runtimeError
 
   return (
     <div className="absolute inset-0 z-20 grid place-items-center bg-[rgba(0,0,0,0.6)] p-[clamp(1rem,2.5vw,2rem)] backdrop-blur-xl">
@@ -47,7 +41,7 @@ export default function WorkspaceAuthOverlay({
               Sign in to continue to your projects.
             </h2>
             <p className="mb-3 text-sm leading-7 text-[var(--sea-ink-soft)]">
-              iTECify keeps your project data and editor state protected. Once authenticated,
+              CodeRoom keeps your project data and editor state protected. Once authenticated,
               you land in Projects and can open any project directly in the editor.
             </p>
             <ul className="m-0 list-disc space-y-2 pl-5 text-sm text-[var(--sea-ink-soft)]">
@@ -73,16 +67,9 @@ export default function WorkspaceAuthOverlay({
 
           <AuthEntryCard
             mode={activeTab}
-            isLoading={isLoading}
-            errorMessage={errorMessage}
             onModeChange={onChangeTab}
-            onStartAuth={onStartAuth}
+            onAuthenticated={onAuthenticated}
           />
-
-          <p className="m-0 mt-4 text-xs text-[var(--sea-ink-soft)]">
-            Hosted login is currently enabled for reliability while we build the
-            full in-workspace authentication experience.
-          </p>
         </section>
       </div>
     </div>
